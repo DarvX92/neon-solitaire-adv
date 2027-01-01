@@ -102,6 +102,14 @@ static constexpr uint16_t c565(uint32_t hex) {
     return (uint16_t)(((hex & 0xF80000) >> 8) | ((hex & 0x00FC00) >> 5) | ((hex & 0x0000F8) >> 3));
 }
 
+static constexpr uint16_t blend565(uint16_t fg, uint16_t bg, uint8_t alpha) {
+    return (uint16_t)(
+        (((((fg >> 11) & 0x1F) * alpha + ((bg >> 11) & 0x1F) * (255 - alpha)) / 255) << 11) |
+        (((((fg >> 5)  & 0x3F) * alpha + ((bg >> 5)  & 0x3F) * (255 - alpha)) / 255) << 5)  |
+         ((((fg        & 0x1F) * alpha + (bg         & 0x1F) * (255 - alpha)) / 255))
+    );
+}
+
 static constexpr uint16_t CHROMA_KEY      = 0x0001;
 static constexpr uint16_t COL_SHADOW      = 0x0000;
 static constexpr uint16_t COL_BG          = c565(0x060810);
@@ -248,7 +256,6 @@ static uint32_t nextFanfareMs    = 0;
 static Settings settings;
 static Stats    statsUDT;
 static Stats    statsSR;
-static uint8_t  srBestCards = 0;
 
 // Navigazione & menu
 static ScreenMode screen          = SCR_MENU;
@@ -662,7 +669,6 @@ static void loadAll() {
     statsSR.losses      = prefs.getUInt("sr_l", 0);
     statsSR.streak      = prefs.getUInt("sr_s", 0);
     statsSR.bestStreak  = prefs.getUInt("sr_b", 0);
-    srBestCards         = std::min((uint8_t)36, prefs.getUChar("sr_m", 0));
 }
 
 static void saveSettings() {
@@ -683,7 +689,12 @@ static void saveStatsSR() {
     prefs.putUInt("sr_l", statsSR.losses);
     prefs.putUInt("sr_s", statsSR.streak);
     prefs.putUInt("sr_b", statsSR.bestStreak);
-    prefs.putUChar("sr_m", srBestCards);
+}
+
+static void formatWinPct(const Stats& s, char* out, size_t n) {
+    uint32_t tot = s.wins + s.losses;
+    if (tot == 0) snprintf(out, n, "--");
+    else          snprintf(out, n, "%u%%", (unsigned)((s.wins * 100U + tot / 2U) / tot));
 }
 
 // ============================================================
@@ -787,9 +798,10 @@ static void drawBattery(M5Canvas& dst, int rightX, int y, int level, uint16_t co
     dst.setTextDatum(TL_DATUM);
 }
 
-static void drawSuitSymbol(M5Canvas& dst, int cx, int cy, uint8_t suit, int r, bool withGlow = true) {
-    uint16_t col  = SUITS[suit].col;
-    uint16_t glow = SUITS[suit].glow;
+static void drawSuitSymbol(M5Canvas& dst, int cx, int cy, uint8_t suit, int r, bool withGlow = true,
+                           uint16_t customCol = 0, uint16_t customGlow = 0) {
+    uint16_t col  = (customCol  != 0) ? customCol  : SUITS[suit].col;
+    uint16_t glow = (customGlow != 0) ? customGlow : SUITS[suit].glow;
 
     if (r <= 2) {
         switch (suit) {
@@ -1276,6 +1288,13 @@ static inline int srTileX(int col) { return SR_GRID_X + col * SR_STR_X; }
 static inline int srTileY(int row) { return SR_GRID_Y + row * SR_STR_Y; }
 static inline int srKingBoxX(int idx) { return 203 + idx * 9; }
 
+static bool isSrRowComplete(int r) {
+    for (int c = 0; c < SR_COLS; c++) {
+        if (!srRev[r][c]) return false;
+    }
+    return true;
+}
+
 static void startNewScarta() {
     buildShuffledDeck();
     int k = 0;
@@ -1298,7 +1317,6 @@ static void startNewScarta() {
     srWrongFlashT  = 0.0f;
     srLostGlitchT  = 0.0f;
 
-    // Pesca subito la prima carta dalla riserva dopo il riffle
     srActiveCard   = srReserve[srResIdx++];
     srHasActive    = true;
     drawCardFrontSprite(srActiveCard);
@@ -1536,9 +1554,11 @@ static void renderMenu() {
         frameBuf.setTextColor(COL_TEXT_DIM);
         frameBuf.drawString(st, 120, 113);
     } else if (menuIdx == 1) {
+        char wp[12];
+        formatWinPct(statsSR, wp, sizeof(wp));
         char st[40];
-        snprintf(st, sizeof(st), "V:%u  P:%u  REC:%u/36",
-                 (unsigned)statsSR.wins, (unsigned)statsSR.losses, (unsigned)srBestCards);
+        snprintf(st, sizeof(st), "V:%u  P:%u  WIN:%s",
+                 (unsigned)statsSR.wins, (unsigned)statsSR.losses, wp);
         frameBuf.setTextColor(COL_TEXT_DIM);
         frameBuf.drawString(st, 120, 113);
     } else {
@@ -1605,9 +1625,11 @@ static void renderOptions() {
     bool showSR = (optReturnScreen == SCR_SCARTA) || (optReturnScreen == SCR_MENU && menuIdx == 1);
     char st[48];
     if (showSR) {
-        snprintf(st, sizeof(st), "RE  V:%u  P:%u  MAX:%u  REC:%u/36",
+        char wp[12];
+        formatWinPct(statsSR, wp, sizeof(wp));
+        snprintf(st, sizeof(st), "RE  V:%u  P:%u  WIN:%s  MAX:%u",
                  (unsigned)statsSR.wins, (unsigned)statsSR.losses,
-                 (unsigned)statsSR.bestStreak, (unsigned)srBestCards);
+                 wp, (unsigned)statsSR.bestStreak);
     } else {
         snprintf(st, sizeof(st), "123  V:%u  P:%u  STR:%u  MAX:%u",
                  (unsigned)statsUDT.wins, (unsigned)statsUDT.losses,
@@ -1657,24 +1679,22 @@ static void renderUnDueTre() {
         frameBuf.setTextDatum(MC_DATUM);
         frameBuf.setFont(&fonts::Font0);
         frameBuf.setTextColor(COL_DANGER);
-        frameBuf.drawString("PERSO!", 29, 28);
-        frameBuf.drawFastHLine(9, 36, 41, COL_DANGER_GLOW);
+        frameBuf.drawString("PERSO!", 29, 29);
+        frameBuf.drawFastHLine(9, 38, 41, COL_DANGER_GLOW);
 
         frameBuf.setTextColor(COL_TEXT_DIM);
-        frameBuf.drawString("RIM.", 29, 46);
+        frameBuf.drawString("RIM.", 29, 49);
 
         char rb[8];
         snprintf(rb, sizeof(rb), "%02d", remaining);
         frameBuf.setFont(&fonts::Font4);
         frameBuf.setTextColor(COL_TEXT);
-        frameBuf.drawString(rb, 29, 66);
+        frameBuf.drawString(rb, 29, 71);
 
         frameBuf.setFont(&fonts::Font0);
         frameBuf.setTextColor(COL_SPADE);
-        frameBuf.drawString("OK", 29, 89);
-        frameBuf.drawString("NUOVA", 29, 98);
-        frameBuf.setTextColor(COL_TEXT_DIM);
-        frameBuf.drawString("ESC", 29, 111);
+        frameBuf.drawString("OK", 29, 97);
+        frameBuf.drawString("NUOVA", 29, 107);
         frameBuf.setTextDatum(TL_DATUM);
     } else {
         if (remaining > 0) {
@@ -1744,13 +1764,13 @@ static void renderUnDueTre() {
         char sbuf[36];
         snprintf(sbuf, sizeof(sbuf), "STRISCIA: %u  MAX: %u",
                  (unsigned)statsUDT.streak, (unsigned)statsUDT.bestStreak);
-        drawWinOverlay(COL_DENARI, COL_DENARI_GLOW, sbuf, "OK: NUOVA   ESC: MENU");
+        drawWinOverlay(COL_DENARI, COL_DENARI_GLOW, sbuf, "OK / CTRL: NUOVA");
     }
 
     frameBuf.setFont(&fonts::Font0);
     frameBuf.setTextDatum(MC_DATUM);
     frameBuf.setTextColor(COL_TEXT_DIM);
-    frameBuf.drawString("OK/CTRL:GIRA X:PERSO R:MISCH OPT ESC", 120, 129);
+    frameBuf.drawString("OK/CTRL:GIRA  X:PERSO  R:MISCH  OPT", 120, 129);
     frameBuf.setTextDatum(TL_DATUM);
 
     drawOsdPill();
@@ -1768,7 +1788,7 @@ static void renderScarta() {
     uint32_t now = millis();
     bool blink = ((now / 320) % 2 == 0);
 
-    // Header
+    // Header pulito (senza contatore RE, già nel vassoio in basso a destra)
     frameBuf.setFont(&fonts::Font0);
     frameBuf.setTextColor(COL_COPPE);
     frameBuf.drawString("SCARTA RE", 5, 4);
@@ -1776,12 +1796,7 @@ static void renderScarta() {
     char prog[16];
     snprintf(prog, sizeof(prog), "%02d/36", srRevealed);
     frameBuf.setTextColor(srRevealed >= 36 ? COL_BASTONI : COL_SPADE);
-    frameBuf.drawString(prog, 74, 4);
-
-    char kbuf[16];
-    snprintf(kbuf, sizeof(kbuf), "RE:%d/4", srKingsFound);
-    frameBuf.setTextColor(srKingsFound >= 3 ? COL_DANGER : COL_DENARI);
-    frameBuf.drawString(kbuf, 118, 4);
+    frameBuf.drawString(prog, 70, 4);
 
     if (settings.volIdx == 0) drawMuteIcon(frameBuf, 180, 4, COL_TEXT_DIM);
     drawBattery(frameBuf, 234, 4, batLevel, COL_TEXT_DIM);
@@ -1801,12 +1816,20 @@ static void renderScarta() {
 
     // Intestazioni righe (icona seme neon) + Griglia 4x9
     for (int r = 0; r < SR_ROWS; r++) {
+        bool rowDone   = isSrRowComplete(r);
         bool rowActive = (srPhase != SR_WON && srPhase != SR_LOST && r == srCurRow);
+
+        uint16_t rowDimCol  = blend565(SUITS[r].col,  COL_BG, 128); // ~50% per numeri/semi leggibili ma scuri
+        uint16_t rowDimBdr  = blend565(SUITS[r].col,  COL_BG, 85);  // ~33% per i bordi della fila chiusa
+        uint16_t rowDimGlow = blend565(SUITS[r].glow, COL_BG, 90);
+
         int rowCY = srTileY(r) + SR_TILE_H / 2;
         if (rowActive) {
-            frameBuf.fillRoundRect(1, rowCY - 6, 13, 13, 2, SUITS[r].glow);
+            frameBuf.fillRoundRect(1, rowCY - 6, 13, 13, 2, rowDone ? rowDimGlow : SUITS[r].glow);
         }
-        drawSuitSymbol(frameBuf, 7, rowCY, (uint8_t)r, 3, rowActive);
+        uint16_t hdrCol  = rowDone ? blend565(SUITS[r].col, COL_BG, rowActive ? 160 : 105) : 0;
+        uint16_t hdrGlow = rowDone ? rowDimGlow : 0;
+        drawSuitSymbol(frameBuf, 7, rowCY, (uint8_t)r, 3, rowActive && !rowDone, hdrCol, hdrGlow);
 
         for (int c = 0; c < SR_COLS; c++) {
             int bx = srTileX(c) + shakeX;
@@ -1814,18 +1837,21 @@ static void renderScarta() {
             bool isCursor = (srPhase != SR_WON && srPhase != SR_LOST && r == srCurRow && c == srCurCol);
 
             if (srRev[r][c]) {
-                uint16_t scol = SUITS[r].col;
-                frameBuf.fillRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, COL_CARD_BG);
-                frameBuf.drawRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, scol);
+                uint16_t bgCol  = rowDone ? COL_BG     : COL_CARD_BG;
+                uint16_t bdrCol = rowDone ? rowDimBdr  : SUITS[r].col;
+                uint16_t fgCol  = rowDone ? rowDimCol  : SUITS[r].col;
+
+                frameBuf.fillRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, bgCol);
+                frameBuf.drawRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, bdrCol);
 
                 char lbl[4];
                 rankShortLabel(srGrid[r][c].rank, lbl, sizeof(lbl));
                 frameBuf.setFont(&fonts::Font0);
                 frameBuf.setTextDatum(MC_DATUM);
-                frameBuf.setTextColor(scol);
+                frameBuf.setTextColor(fgCol);
                 frameBuf.drawString(lbl, bx + SR_TILE_W / 2, by + 6);
                 frameBuf.setTextDatum(TL_DATUM);
-                drawSuitSymbol(frameBuf, bx + SR_TILE_W / 2, by + 15, (uint8_t)r, 2, false);
+                drawSuitSymbol(frameBuf, bx + SR_TILE_W / 2, by + 15, (uint8_t)r, 2, false, rowDone ? rowDimCol : 0, 0);
             } else if (srPhase == SR_LOST) {
                 const Card& tc = srGrid[r][c];
                 frameBuf.fillRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, COL_TRAP_BG);
@@ -1865,20 +1891,18 @@ static void renderScarta() {
         frameBuf.setTextDatum(MC_DATUM);
         frameBuf.setFont(&fonts::Font0);
         frameBuf.setTextColor(COL_DANGER);
-        frameBuf.drawString("PERSO!", 205, 30);
-        frameBuf.drawFastHLine(183, 38, 45, COL_DANGER_GLOW);
+        frameBuf.drawString("PERSO!", 205, 31);
+        frameBuf.drawFastHLine(183, 41, 45, COL_DANGER_GLOW);
 
         char rb[16];
         snprintf(rb, sizeof(rb), "%02d/36", srRevealed);
         frameBuf.setFont(&fonts::Font2);
         frameBuf.setTextColor(COL_TEXT);
-        frameBuf.drawString(rb, 205, 53);
+        frameBuf.drawString(rb, 205, 59);
 
         frameBuf.setFont(&fonts::Font0);
-        frameBuf.setTextColor(COL_DANGER);
-        frameBuf.drawString("4 RE USCITI", 205, 69);
         frameBuf.setTextColor(COL_SPADE);
-        frameBuf.drawString("OK:NUOVA", 205, 84);
+        frameBuf.drawString("OK:NUOVA", 205, 81);
         frameBuf.setTextDatum(TL_DATUM);
     } else if (srPhase == SR_IDLE_RESERVE) {
         uint16_t pCol = blink ? COL_SPADE : COL_VIOLET;
@@ -1970,24 +1994,24 @@ static void renderScarta() {
         char line1[36];
         snprintf(line1, sizeof(line1), "36/36  RE:%d/4  MAX:%u",
                  srKingsFound, (unsigned)statsSR.bestStreak);
-        drawWinOverlay(COL_COPPE, COL_COPPE_GLOW, line1, "OK: NUOVA   ESC: MENU");
+        drawWinOverlay(COL_COPPE, COL_COPPE_GLOW, line1, "OK / CTRL: NUOVA");
     }
 
-    // Barra inferiore contestuale
+    // Barra inferiore contestuale (senza indicazione ESC)
     frameBuf.setFont(&fonts::Font0);
     frameBuf.setTextDatum(MC_DATUM);
     if (srPhase == SR_CARD_IN_HAND && srHasActive && srActiveCard.rank == 10) {
         frameBuf.setTextColor(srKingsFound >= 3 ? COL_DANGER : COL_DENARI);
-        frameBuf.drawString(srKingsFound >= 3 ? "4^ RE! OK/CTRL:SCARTA  OPT  ESC" : "OK/CTRL/X:SCARTA RE  R:MISCH  OPT", 120, 129);
+        frameBuf.drawString(srKingsFound >= 3 ? "4^ RE! OK/CTRL:SCARTA  OPT" : "OK/CTRL/X:SCARTA RE  R:MISCH  OPT", 120, 129);
     } else if (srPhase == SR_IDLE_RESERVE) {
         frameBuf.setTextColor(COL_SPADE);
         frameBuf.drawString("OK/CTRL:PESCA RISERVA  R:MISCH  OPT", 120, 129);
     } else if (srPhase == SR_LOST) {
         frameBuf.setTextColor(COL_TEXT_DIM);
-        frameBuf.drawString("OK/CTRL/R:NUOVA PARTITA  OPT  ESC", 120, 129);
+        frameBuf.drawString("OK/CTRL/R:NUOVA PARTITA  OPT", 120, 129);
     } else {
         frameBuf.setTextColor(COL_TEXT_DIM);
-        frameBuf.drawString("FRECCE OK/CTRL:METTI R:MISCH ESC", 120, 129);
+        frameBuf.drawString("FRECCE  OK/CTRL:METTI  R:MISCH  OPT", 120, 129);
     }
     frameBuf.setTextDatum(TL_DATUM);
 
@@ -2282,7 +2306,6 @@ static void updateInput() {
                 if (resetConfirm && (now - resetConfirmAt) <= CONFIRM_MS) {
                     statsUDT = { 0, 0, 0, 0 };
                     statsSR  = { 0, 0, 0, 0 };
-                    srBestCards = 0;
                     saveStatsUDT();
                     saveStatsSR();
                     resetConfirm = false;
@@ -2460,7 +2483,6 @@ void loop() {
                 if (srRevealed >= SR_ROWS * SR_COLS) {
                     srHasActive = false;
                     srPhase = SR_WON;
-                    srBestCards = 36;
                     statsSR.wins++;
                     statsSR.streak++;
                     if (statsSR.streak > statsSR.bestStreak) statsSR.bestStreak = statsSR.streak;
@@ -2489,7 +2511,6 @@ void loop() {
                 if (srKingsFound >= 4) {
                     srPhase = SR_LOST;
                     srLostGlitchT = 0.45f;
-                    if (srRevealed > srBestCards) srBestCards = (uint8_t)srRevealed;
                     statsSR.losses++;
                     statsSR.streak = 0;
                     saveStatsSR();
