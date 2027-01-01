@@ -9,26 +9,51 @@
 // ============================================================
 // CONFIGURAZIONE HARDWARE & COSTANTI
 // ============================================================
-static constexpr int SCREEN_ROT = 0; // Come su StackPad: 0 = orizzontale 240x135
+static constexpr int SCREEN_ROT = 0; // 0 = orizzontale 240x135
 static constexpr int SCR_W      = 240;
 static constexpr int SCR_H      = 135;
 
-static constexpr int CARD_W     = 42;
-static constexpr int CARD_H     = 66; // Proporzione classica siciliana (~1:1.57)
+// Carta grande sul tavolo / pannello destro
+static constexpr int   CARD_W     = 52;
+static constexpr int   CARD_H     = 80;
+// Mazzetto coperto compatto in Un, Due, Tre
+static constexpr int   MINI_W     = 34;
+static constexpr int   MINI_H     = 52;
+static constexpr float MINI_SCALE = (float)MINI_W / (float)CARD_W;
+
 static constexpr int DECK_SIZE  = 40;
 
-// Coordinate tavolo e mazzetto in Un, Due, Tre
-static constexpr int DECK_CX    = 46;
-static constexpr int DECK_CY    = 56;
-static constexpr int TABLE_X    = 94;
-static constexpr int TABLE_Y    = 18;
-static constexpr int TABLE_W    = 138;
-static constexpr int TABLE_H    = 102;
+// Coordinate Un, Due, Tre
+static constexpr int DECK_CX    = 29;
+static constexpr int DECK_CY    = 48;
+static constexpr int TABLE_X    = 60;
+static constexpr int TABLE_Y    = 16;
+static constexpr int TABLE_W    = 176;
+static constexpr int TABLE_H    = 106;
 static constexpr int PILE_LCX   = TABLE_W / 2;
 static constexpr int PILE_LCY   = TABLE_H / 2;
 
-static constexpr float FLY_DURATION_S = 0.20f;
-static constexpr float PI_F           = 3.14159265f;
+// Coordinate Scarta i Re (griglia 4x9 + carta attiva 52x80)
+static constexpr int SR_ROWS    = 4;
+static constexpr int SR_COLS    = 9;
+static constexpr int SR_TILE_W  = 15;
+static constexpr int SR_TILE_H  = 21;
+static constexpr int SR_GAP_X   = 2;
+static constexpr int SR_GAP_Y   = 3;
+static constexpr int SR_STR_X   = SR_TILE_W + SR_GAP_X; // 17
+static constexpr int SR_STR_Y   = SR_TILE_H + SR_GAP_Y; // 24
+static constexpr int SR_GRID_X  = 16;
+static constexpr int SR_GRID_Y  = 26;
+static constexpr int SR_ACT_X   = 179;
+static constexpr int SR_ACT_Y   = 17;
+static constexpr int SR_ACT_CX  = SR_ACT_X + CARD_W / 2; // 205
+static constexpr int SR_ACT_CY  = SR_ACT_Y + CARD_H / 2; // 57
+
+static constexpr float FLY_DURATION_S     = 0.21f;
+static constexpr float SR_FLIP_DURATION_S = 0.17f;
+static constexpr float SR_PLACE_DUR_S     = 0.19f;
+static constexpr float SR_KING_DUR_S      = 0.20f;
+static constexpr float PI_F               = 3.14159265f;
 
 // Power management & polling
 static constexpr uint32_t CPU_FREQ_ACTIVE = 160;
@@ -77,7 +102,7 @@ static constexpr uint16_t c565(uint32_t hex) {
     return (uint16_t)(((hex & 0xF80000) >> 8) | ((hex & 0x00FC00) >> 5) | ((hex & 0x0000F8) >> 3));
 }
 
-static constexpr uint16_t CHROMA_KEY      = 0x0001; // Mai usato nelle palette visibili
+static constexpr uint16_t CHROMA_KEY      = 0x0001;
 static constexpr uint16_t COL_SHADOW      = 0x0000;
 static constexpr uint16_t COL_BG          = c565(0x060810);
 static constexpr uint16_t COL_PANEL       = c565(0x0C1020);
@@ -86,6 +111,7 @@ static constexpr uint16_t COL_TABLE_DOT   = c565(0x131D30);
 static constexpr uint16_t COL_GRID        = c565(0x111C32);
 static constexpr uint16_t COL_CARD_BG     = c565(0x0B0E1A);
 static constexpr uint16_t COL_BACK_BG     = c565(0x0C0B1F);
+static constexpr uint16_t COL_TRAP_BG     = c565(0x1E0810);
 static constexpr uint16_t COL_TEXT        = c565(0xEAF4FF);
 static constexpr uint16_t COL_TEXT_DIM    = c565(0x6D7D98);
 static constexpr uint16_t COL_LOCKED      = c565(0x3B465E);
@@ -122,6 +148,7 @@ static const SuitStyle SUITS[4] = {
 enum ScreenMode {
     SCR_MENU = 0,
     SCR_UNDUE,
+    SCR_SCARTA,
     SCR_OPTIONS
 };
 
@@ -131,12 +158,25 @@ enum GameState {
     GS_LOST
 };
 
+enum SrPhase {
+    SR_IDLE_RESERVE = 0,
+    SR_CARD_IN_HAND,
+    SR_ANIM_FLIP_IN,
+    SR_ANIM_PLACE,
+    SR_ANIM_KING_DROP,
+    SR_WON,
+    SR_LOST
+};
+
 enum SfxId {
     SFX_MENU_TICK = 0,
+    SFX_CURSOR_TICK,
     SFX_LOCKED,
     SFX_CARD_SWISH,
     SFX_CARD_LAND,
     SFX_SHUFFLE_TICK,
+    SFX_KING_WARN,
+    SFX_KING_DROP,
     SFX_SYNTH_NOTE,
     SFX_BUST_GLITCH,
     SFX_VOL_TICK,
@@ -157,11 +197,11 @@ struct MenuEntry {
 };
 
 static const MenuEntry MENU_ITEMS[] = {
-    { "UN, DUE, TRE", "MAZZO SICILIANO",    COL_DENARI,  COL_DENARI_GLOW, true  },
-    { "DIECI",        "PRESTO",             COL_COPPE,   COL_COPPE_GLOW,  false },
-    { "ALTA / BASSA", "PRESTO",             COL_SPADE,   COL_SPADE_GLOW,  false },
-    { "L'OROLOGIO",   "PRESTO",             COL_VIOLET,  COL_VIOLET_GLOW, false },
-    { "OPZIONI",      "AUDIO  LUCE  STATS", COL_BASTONI, COL_BASTONI_GLW, true  }
+    { "UN, DUE, TRE", "MAZZO SICILIANO", COL_DENARI,  COL_DENARI_GLOW, true  },
+    { "SCARTA I RE",  "GRIGLIA 4X9",     COL_COPPE,   COL_COPPE_GLOW,  true  },
+    { "DIECI",        "PRESTO",          COL_BASTONI, COL_BASTONI_GLW, false },
+    { "ALTA / BASSA", "PRESTO",          COL_SPADE,   COL_SPADE_GLOW,  false },
+    { "L'OROLOGIO",   "PRESTO",          COL_VIOLET,  COL_VIOLET_GLOW, false }
 };
 static constexpr int NUM_MENU = sizeof(MENU_ITEMS) / sizeof(MENU_ITEMS[0]);
 
@@ -189,6 +229,7 @@ static M5Canvas frameBuf;
 static M5Canvas tableBuf;
 static M5Canvas cardFront;
 static M5Canvas cardBack;
+static M5Canvas deckBack;
 static bool     spritesOk = false;
 
 static Preferences prefs;
@@ -205,14 +246,17 @@ static uint32_t nextFanfareMs    = 0;
 
 // Dati persistenti
 static Settings settings;
-static Stats    stats;
+static Stats    statsUDT;
+static Stats    statsSR;
+static uint8_t  srBestCards = 0;
 
 // Navigazione & menu
-static ScreenMode screen        = SCR_MENU;
-static int        menuIdx       = 0;
-static float      menuAnimOff   = 0.0f;
-static uint32_t   menuLockedMs  = 0;
-static uint32_t   lastPulseMs   = 0;
+static ScreenMode screen          = SCR_MENU;
+static ScreenMode optReturnScreen = SCR_MENU;
+static int        menuIdx         = 0;
+static float      menuAnimOff     = 0.0f;
+static uint32_t   menuLockedMs    = 0;
+static uint32_t   lastPulseMs     = 0;
 
 static int        optIdx          = 0;
 static bool       resetConfirm    = false;
@@ -233,7 +277,28 @@ static int       lastLandDX    = 0;
 static int       lastLandDY    = 0;
 static float     lostGlitchT   = 0.0f;
 
-static Sparkle   sparkles[18];
+// Stato Scarta i Re
+static Card     srGrid[SR_ROWS][SR_COLS];
+static bool     srRev[SR_ROWS][SR_COLS];
+static Card     srReserve[4];
+static int      srResIdx       = 0;
+static int      srKingsFound   = 0;
+static uint8_t  srKingSuit[4]  = { 0, 0, 0, 0 };
+static int      srRevealed     = 0;
+static SrPhase  srPhase        = SR_IDLE_RESERVE;
+static Card     srActiveCard   = { 0, 1 };
+static Card     srNextCard     = { 0, 1 };
+static bool     srHasActive    = false;
+static int      srCurRow       = 0;
+static int      srCurCol       = 0;
+static int      srPlaceRow     = 0;
+static int      srPlaceCol     = 0;
+static float    srAnimT        = 0.0f;
+static float    srWrongFlashT  = 0.0f;
+static float    srLostGlitchT  = 0.0f;
+static bool     srInitFlipMute = false;
+
+static Sparkle  sparkles[18];
 
 // HUD OSD & stato sistema
 static char     osdLabel[18]   = "";
@@ -257,6 +322,8 @@ static bool prevEnter = false;
 static bool prevSpace = false;
 static bool prevDel   = false;
 static bool prevEsc   = false;
+static bool prevOpt   = false;
+static bool prevCtrl  = false;
 
 static void renderCurrent();
 
@@ -369,6 +436,20 @@ static void playSfx(SfxId id, float param = 1.0f) {
             break;
         }
 
+        case SFX_CURSOR_TICK: {
+            len = (int)(0.016f * fs);
+            float f = 820.0f * param * (0.98f + 0.04f * sfxRandUnit());
+            float ph = 0.0f;
+            for (int i = 0; i < len; i++) {
+                float t = (float)i / fs;
+                ph += 2.0f * PI_F * f / fs;
+                float env = expf(-t * 190.0f);
+                buf[i] = (int16_t)(sinf(ph) * env * 24000.0f);
+            }
+            gain = 0.26f;
+            break;
+        }
+
         case SFX_BACK: {
             len = (int)(0.055f * fs);
             float ph = 0.0f;
@@ -451,14 +532,46 @@ static void playSfx(SfxId id, float param = 1.0f) {
             break;
         }
 
+        case SFX_KING_WARN: {
+            len = (int)(0.130f * fs);
+            float ph = 0.0f;
+            for (int i = 0; i < len; i++) {
+                float t = (float)i / (float)len;
+                float f = (t < 0.48f) ? 392.0f : 311.13f; // Sol4 -> Mib4
+                ph += 2.0f * PI_F * f / fs;
+                float env = (t < 0.06f) ? (t / 0.06f) : expf(-(t - 0.06f) * 2.8f);
+                float sig = (sinf(ph) * 0.65f + sinf(ph * 2.0f) * 0.22f) * env;
+                buf[i] = (int16_t)(sig * 24000.0f);
+            }
+            gain = 0.60f;
+            break;
+        }
+
+        case SFX_KING_DROP: {
+            len = (int)(0.165f * fs);
+            Biquad lp;
+            lp.setLowPass(800.0f, 1.3f, fs);
+            float ph = 0.0f;
+            for (int i = 0; i < len; i++) {
+                float t = (float)i / (float)len;
+                float tt = (float)i / fs;
+                float f = 320.0f - 210.0f * powf(t, 0.7f);
+                ph += 2.0f * PI_F * f / fs;
+                float tone = sinf(ph) * 0.72f + sinf(ph * 1.5f) * 0.18f;
+                float snap = lp.process(sfxNoise()) * expf(-tt * 70.0f) * 0.55f;
+                float env = expf(-t * 2.8f);
+                buf[i] = (int16_t)((tone * env + snap) * 24000.0f);
+            }
+            gain = 0.68f;
+            break;
+        }
+
         case SFX_SYNTH_NOTE: {
-            // param = frequenza in Hz; ultima nota più lunga gestita dal caller tramite noteDur globale
             bool isLast = (fanfareStep >= 4);
             len = (int)((isLast ? 0.215f : 0.130f) * fs);
             if (len > SFX_MAX_SAMPLES) len = SFX_MAX_SAMPLES;
             float ph = 0.0f;
             for (int i = 0; i < len; i++) {
-                float tt = (float)i / fs;
                 float t = (float)i / (float)len;
                 ph += 2.0f * PI_F * param / fs;
                 float env = (t < 0.05f) ? (t / 0.05f) : expf(-(t - 0.05f) * (isLast ? 2.6f : 3.4f));
@@ -533,17 +646,23 @@ static void updateAudioSequences(uint32_t now) {
 }
 
 // ============================================================
-// STORAGE NVS (Preferences namespace dedicato "neonsol")
+// STORAGE NVS (Preferences namespace "neonsol")
 // ============================================================
 static void loadAll() {
     settings.volIdx    = std::min((int)prefs.getUChar("vol", 3), NUM_VOL - 1);
     settings.lastVol   = std::max(1, std::min((int)prefs.getUChar("lvol", 3), NUM_VOL - 1));
     settings.brightIdx = std::min((int)prefs.getUChar("bri", 4), NUM_BRIGHTNESS - 1);
 
-    stats.wins       = prefs.getUInt("wins", 0);
-    stats.losses     = prefs.getUInt("loss", 0);
-    stats.streak     = prefs.getUInt("strk", 0);
-    stats.bestStreak = prefs.getUInt("best", 0);
+    statsUDT.wins       = prefs.getUInt("wins", 0);
+    statsUDT.losses     = prefs.getUInt("loss", 0);
+    statsUDT.streak     = prefs.getUInt("strk", 0);
+    statsUDT.bestStreak = prefs.getUInt("best", 0);
+
+    statsSR.wins        = prefs.getUInt("sr_w", 0);
+    statsSR.losses      = prefs.getUInt("sr_l", 0);
+    statsSR.streak      = prefs.getUInt("sr_s", 0);
+    statsSR.bestStreak  = prefs.getUInt("sr_b", 0);
+    srBestCards         = std::min((uint8_t)36, prefs.getUChar("sr_m", 0));
 }
 
 static void saveSettings() {
@@ -552,11 +671,19 @@ static void saveSettings() {
     prefs.putUChar("bri",  settings.brightIdx);
 }
 
-static void saveStats() {
-    prefs.putUInt("wins", stats.wins);
-    prefs.putUInt("loss", stats.losses);
-    prefs.putUInt("strk", stats.streak);
-    prefs.putUInt("best", stats.bestStreak);
+static void saveStatsUDT() {
+    prefs.putUInt("wins", statsUDT.wins);
+    prefs.putUInt("loss", statsUDT.losses);
+    prefs.putUInt("strk", statsUDT.streak);
+    prefs.putUInt("best", statsUDT.bestStreak);
+}
+
+static void saveStatsSR() {
+    prefs.putUInt("sr_w", statsSR.wins);
+    prefs.putUInt("sr_l", statsSR.losses);
+    prefs.putUInt("sr_s", statsSR.streak);
+    prefs.putUInt("sr_b", statsSR.bestStreak);
+    prefs.putUChar("sr_m", srBestCards);
 }
 
 // ============================================================
@@ -612,12 +739,28 @@ static void updatePower(uint32_t now) {
 // ============================================================
 // PRIMITIVE GRAFICHE NEON & SEMI SICILIANI
 // ============================================================
+static void rankShortLabel(uint8_t rank, char* out, size_t n) {
+    if (rank <= 7)       snprintf(out, n, "%d", rank);
+    else if (rank == 8)  snprintf(out, n, "D");
+    else if (rank == 9)  snprintf(out, n, "C");
+    else                 snprintf(out, n, "R");
+}
+
 static void drawMiniArrow(M5Canvas& dst, int cx, int cy, int dir, int s, uint16_t col) {
-    // dir: 0=left, 1=right, 2=up, 3=down
     if (dir == 0) dst.fillTriangle(cx - s, cy, cx + s - 1, cy - s, cx + s - 1, cy + s, col);
     if (dir == 1) dst.fillTriangle(cx + s, cy, cx - s + 1, cy - s, cx - s + 1, cy + s, col);
     if (dir == 2) dst.fillTriangle(cx, cy - s, cx - s, cy + s - 1, cx + s, cy + s - 1, col);
     if (dir == 3) dst.fillTriangle(cx, cy + s, cx - s, cy - s + 1, cx + s, cy - s + 1, col);
+}
+
+static void drawSlidersIcon(M5Canvas& dst, int cx, int cy, uint16_t col, uint16_t glow) {
+    int hw = 6;
+    for (int row = -1; row <= 1; row++) {
+        int ly = cy + row * 3;
+        dst.drawFastHLine(cx - hw, ly, hw * 2 + 1, glow);
+        int knobX = cx + (row == -1 ? 3 : (row == 0 ? -3 : 1));
+        dst.fillRect(knobX - 1, ly - 1, 3, 3, col);
+    }
 }
 
 static void drawMuteIcon(M5Canvas& dst, int x, int y, uint16_t col) {
@@ -648,9 +791,38 @@ static void drawSuitSymbol(M5Canvas& dst, int cx, int cy, uint8_t suit, int r, b
     uint16_t col  = SUITS[suit].col;
     uint16_t glow = SUITS[suit].glow;
 
+    if (r <= 2) {
+        switch (suit) {
+            case 0: // DENARI mini
+                dst.drawCircle(cx, cy, 2, col);
+                dst.drawPixel(cx, cy, col);
+                break;
+            case 1: // COPPE mini
+                dst.drawFastHLine(cx - 2, cy - 2, 5, col);
+                dst.drawLine(cx - 2, cy - 2, cx, cy, col);
+                dst.drawLine(cx + 2, cy - 2, cx, cy, col);
+                dst.drawFastVLine(cx, cy, 2, col);
+                dst.drawFastHLine(cx - 1, cy + 2, 3, col);
+                break;
+            case 2: // BASTONI mini
+                dst.drawFastVLine(cx, cy - 2, 5, col);
+                dst.drawPixel(cx - 1, cy - 2, col);
+                dst.drawPixel(cx + 1, cy - 2, col);
+                dst.drawPixel(cx - 2, cy - 1, col);
+                dst.drawPixel(cx + 2, cy + 1, col);
+                break;
+            case 3: // SPADE mini
+                dst.drawFastVLine(cx, cy - 2, 5, col);
+                dst.drawFastHLine(cx - 2, cy + 1, 5, col);
+                dst.drawPixel(cx + 1, cy - 1, col);
+                break;
+        }
+        return;
+    }
+
     switch (suit) {
         case 0: { // DENARI: moneta solare neon
-            if (withGlow && r >= 5) {
+            if (withGlow && r >= 4) {
                 dst.fillCircle(cx, cy, r, glow);
             }
             dst.drawCircle(cx, cy, r, col);
@@ -674,12 +846,12 @@ static void drawSuitSymbol(M5Canvas& dst, int cx, int cy, uint8_t suit, int r, b
 
         case 1: { // COPPE: calice neon
             if (r <= 4) {
-                if (withGlow) dst.fillTriangle(cx - r, cy - r + 1, cx + r, cy - r + 1, cx, cy + 2, glow);
+                if (withGlow) dst.fillTriangle(cx - r, cy - r + 1, cx + r, cy - r + 1, cx, cy + 1, glow);
                 dst.drawFastHLine(cx - r, cy - r + 1, r * 2 + 1, col);
                 dst.drawLine(cx - r, cy - r + 1, cx, cy + 1, col);
                 dst.drawLine(cx + r, cy - r + 1, cx, cy + 1, col);
-                dst.drawFastVLine(cx, cy + 1, r - 1, col);
-                dst.drawFastHLine(cx - r + 1, cy + r, r * 2 - 1, col);
+                dst.drawFastVLine(cx, cy + 1, std::max(1, r - 1), col);
+                dst.drawFastHLine(cx - r + 1, cy + r, std::max(3, r * 2 - 1), col);
             } else {
                 int rimW  = r - 1;
                 int topY  = cy - r + 1;
@@ -724,7 +896,6 @@ static void drawSuitSymbol(M5Canvas& dst, int cx, int cy, uint8_t suit, int r, b
                 dst.drawLine(cx + hwTop, topY + 2, cx + 2, botY - 1, col);
                 dst.drawFastHLine(cx - 2, botY, 5, col);
                 dst.drawFastVLine(cx, topY + 4, (botY - topY) - 6, col);
-                // Nodi laterali
                 dst.drawLine(cx - hwTop, cy - 2, cx - hwTop - 3, cy - 5, col);
                 dst.drawLine(cx + 2, cy + 3, cx + 5, cy, col);
             }
@@ -733,10 +904,11 @@ static void drawSuitSymbol(M5Canvas& dst, int cx, int cy, uint8_t suit, int r, b
 
         case 3: { // SPADE: lama curva siciliana con elsa
             if (r <= 4) {
-                if (withGlow) dst.drawLine(cx - 1, cy + r - 3, cx + 1, cy - r + 1, glow);
-                dst.drawLine(cx, cy + r - 3, cx + 1, cy - r + 1, col);
-                dst.drawFastHLine(cx - r + 1, cy + r - 3, r * 2 - 1, col);
-                dst.drawFastVLine(cx, cy + r - 2, 2, col);
+                int guardY = cy + r - 3;
+                if (withGlow) dst.drawLine(cx - 1, guardY, cx + 1, cy - r + 1, glow);
+                dst.drawLine(cx, guardY, cx + 1, cy - r + 1, col);
+                dst.drawFastHLine(cx - r + 1, guardY, r * 2 - 1, col);
+                dst.drawFastVLine(cx, guardY + 1, 2, col);
             } else {
                 int topY   = cy - r + 1;
                 int guardY = cy + r - 4;
@@ -747,16 +919,13 @@ static void drawSuitSymbol(M5Canvas& dst, int cx, int cy, uint8_t suit, int r, b
                     dst.drawLine(cx, guardY, cx + 3, cy, glow);
                     dst.drawLine(cx + 3, cy, cx + 1, topY, glow);
                 }
-                // Lama curva (doppia linea leggera + punta nitida)
                 dst.drawLine(cx - 1, guardY, cx + 1, cy - 1, col);
                 dst.drawLine(cx + 1, cy - 1, cx + 1, topY, col);
                 dst.drawLine(cx + 1, guardY, cx + 3, cy - 1, col);
                 dst.drawLine(cx + 3, cy - 1, cx + 1, topY, col);
-                // Elsa / paramano
                 int gw = std::max(4, (r * 65) / 100);
                 dst.drawFastHLine(cx - gw, guardY, gw * 2 + 1, col);
                 dst.drawFastHLine(cx - gw + 1, guardY + 1, (gw - 1) * 2 + 1, glow);
-                // Impugnatura e pomolo
                 dst.drawFastVLine(cx - 1, guardY + 1, botY - guardY - 1, col);
                 dst.drawFastVLine(cx, guardY + 1, botY - guardY - 1, col);
                 dst.fillCircle(cx - 1, botY, 1, col);
@@ -769,85 +938,91 @@ static void drawSuitSymbol(M5Canvas& dst, int cx, int cy, uint8_t suit, int r, b
 static void drawFigureEmblem(M5Canvas& dst, uint8_t suit, uint8_t rank) {
     uint16_t col  = SUITS[suit].col;
     uint16_t glow = SUITS[suit].glow;
-    int cx = CARD_W / 2;
+    int cx = CARD_W / 2; // 26
 
-    if (rank == 8) { // DONNA: corona/diadema + busto stilizzato
-        dst.fillTriangle(cx - 7, 22, cx - 5, 17, cx - 2, 22, glow);
-        dst.fillTriangle(cx - 3, 22, cx,     16, cx + 3, 22, glow);
-        dst.fillTriangle(cx + 2, 22, cx + 5, 17, cx + 7, 22, glow);
-        dst.drawLine(cx - 6, 22, cx - 4, 17, col);
-        dst.drawLine(cx - 4, 17, cx - 2, 21, col);
-        dst.drawLine(cx - 2, 21, cx, 16, col);
-        dst.drawLine(cx, 16, cx + 2, 21, col);
-        dst.drawLine(cx + 2, 21, cx + 4, 17, col);
-        dst.drawLine(cx + 4, 17, cx + 6, 22, col);
-        dst.drawFastHLine(cx - 6, 22, 13, col);
-        dst.fillCircle(cx, 27, 4, glow);
-        dst.drawCircle(cx, 27, 4, col);
-        dst.fillTriangle(cx, 32, cx - 9, 41, cx + 9, 41, glow);
-        dst.drawTriangle(cx, 32, cx - 9, 41, cx + 9, 41, col);
-    } else if (rank == 9) { // CAVALLO: profilo cavallo stilizzato
-        dst.fillTriangle(cx - 5, 22, cx - 3, 16, cx + 1, 20, glow);
-        dst.fillTriangle(cx - 6, 39, cx - 3, 20, cx + 5, 24, glow);
-        dst.fillTriangle(cx - 6, 39, cx + 5, 24, cx + 4, 39, glow);
-        dst.fillTriangle(cx + 3, 22, cx + 9, 27, cx + 4, 29, glow);
-        dst.drawLine(cx - 6, 39, cx - 4, 20, col);
-        dst.drawLine(cx - 4, 20, cx - 2, 16, col);
-        dst.drawLine(cx - 2, 16, cx + 1, 20, col);
-        dst.drawLine(cx + 1, 20, cx + 9, 26, col);
-        dst.drawLine(cx + 9, 26, cx + 6, 29, col);
-        dst.drawLine(cx + 6, 29, cx + 2, 28, col);
-        dst.drawLine(cx + 2, 28, cx + 4, 39, col);
-        dst.drawFastHLine(cx - 6, 39, 11, col);
-        dst.drawPixel(cx + 2, 23, col); // Occhio
-    } else { // RE (10): grande corona reale + mantello
-        dst.fillRect(cx - 8, 22, 17, 4, glow);
-        dst.fillTriangle(cx - 8, 22, cx - 7, 15, cx - 2, 22, glow);
-        dst.fillTriangle(cx - 3, 22, cx,     14, cx + 3, 22, glow);
-        dst.fillTriangle(cx + 2, 22, cx + 7, 15, cx + 8, 22, glow);
-        dst.drawLine(cx - 8, 25, cx - 8, 16, col);
-        dst.drawLine(cx - 8, 16, cx - 3, 21, col);
-        dst.drawLine(cx - 3, 21, cx, 14, col);
-        dst.drawLine(cx, 14, cx + 3, 21, col);
-        dst.drawLine(cx + 3, 21, cx + 8, 16, col);
-        dst.drawLine(cx + 8, 16, cx + 8, 25, col);
-        dst.drawFastHLine(cx - 8, 25, 17, col);
-        dst.drawFastHLine(cx - 8, 22, 17, glow);
-        // Spalle / stemma
-        dst.fillTriangle(cx, 28, cx - 9, 39, cx + 9, 39, glow);
-        dst.drawTriangle(cx, 28, cx - 9, 39, cx + 9, 39, col);
-        dst.drawPixel(cx, 34, col);
+    if (rank == 8) { // DONNA
+        dst.fillTriangle(cx - 9, 26, cx - 6, 19, cx - 2, 26, glow);
+        dst.fillTriangle(cx - 4, 26, cx,     17, cx + 4, 26, glow);
+        dst.fillTriangle(cx + 2, 26, cx + 6, 19, cx + 9, 26, glow);
+        dst.drawLine(cx - 8, 26, cx - 6, 19, col);
+        dst.drawLine(cx - 6, 19, cx - 3, 24, col);
+        dst.drawLine(cx - 3, 24, cx,     17, col);
+        dst.drawLine(cx,     17, cx + 3, 24, col);
+        dst.drawLine(cx + 3, 24, cx + 6, 19, col);
+        dst.drawLine(cx + 6, 19, cx + 8, 26, col);
+        dst.drawFastHLine(cx - 8, 26, 17, col);
+
+        dst.fillCircle(cx, 33, 5, glow);
+        dst.drawCircle(cx, 33, 5, col);
+        dst.fillTriangle(cx, 39, cx - 12, 52, cx + 12, 52, glow);
+        dst.drawTriangle(cx, 39, cx - 12, 52, cx + 12, 52, col);
+    } else if (rank == 9) { // CAVALLO
+        dst.fillTriangle(cx - 7, 25, cx - 4, 17, cx + 1, 22, glow);
+        dst.fillTriangle(cx - 8, 49, cx - 5, 22, cx + 5, 27, glow);
+        dst.fillTriangle(cx - 8, 49, cx + 5, 27, cx + 4, 49, glow);
+        dst.fillTriangle(cx + 2, 25, cx + 11, 32, cx + 4, 35, glow);
+        dst.drawLine(cx - 8, 49, cx - 5, 22, col);
+        dst.drawLine(cx - 5, 22, cx - 3, 17, col);
+        dst.drawLine(cx - 3, 17, cx + 1, 22, col);
+        dst.drawLine(cx + 1, 22, cx + 11, 31, col);
+        dst.drawLine(cx + 11, 31, cx + 7, 35, col);
+        dst.drawLine(cx + 7, 35, cx + 2, 33, col);
+        dst.drawLine(cx + 2, 33, cx + 4, 49, col);
+        dst.drawFastHLine(cx - 8, 49, 13, col);
+        dst.fillCircle(cx + 2, 26, 1, col);
+    } else { // RE (10)
+        dst.fillRect(cx - 11, 26, 23, 4, glow);
+        dst.fillTriangle(cx - 11, 26, cx - 9, 17, cx - 3, 26, glow);
+        dst.fillTriangle(cx - 4,  26, cx,     16, cx + 4, 26, glow);
+        dst.fillTriangle(cx + 3,  26, cx + 9, 17, cx + 11, 26, glow);
+        dst.drawLine(cx - 11, 30, cx - 11, 17, col);
+        dst.drawLine(cx - 11, 17, cx - 4,  25, col);
+        dst.drawLine(cx - 4,  25, cx,      16, col);
+        dst.drawLine(cx,      16, cx + 4,  25, col);
+        dst.drawLine(cx + 4,  25, cx + 11, 17, col);
+        dst.drawLine(cx + 11, 17, cx + 11, 30, col);
+        dst.drawFastHLine(cx - 11, 30, 23, col);
+        dst.drawFastHLine(cx - 11, 26, 23, glow);
+
+        dst.fillTriangle(cx, 34, cx - 13, 50, cx + 13, 50, glow);
+        dst.drawTriangle(cx, 34, cx - 13, 50, cx + 13, 50, col);
+        dst.fillCircle(cx, 43, 1, col);
     }
 
-    drawSuitSymbol(dst, cx, 47, suit, 4, true);
+    drawSuitSymbol(dst, cx, 61, suit, 5, true);
 }
 
-static void drawCardBackSprite() {
-    cardBack.fillScreen(CHROMA_KEY);
-    cardBack.fillRoundRect(0, 0, CARD_W, CARD_H, 4, COL_BACK_BG);
-    cardBack.drawRoundRect(0, 0, CARD_W, CARD_H, 4, COL_VIOLET_GLOW);
-    cardBack.drawRoundRect(1, 1, CARD_W - 2, CARD_H - 2, 3, COL_VIOLET);
-    cardBack.drawRect(4, 4, CARD_W - 8, CARD_H - 8, COL_SPADE_GLOW);
+static void drawBackPattern(M5Canvas& dst, int w, int h, int margin, int step, int diaX, int diaY) {
+    dst.fillScreen(CHROMA_KEY);
+    dst.fillRoundRect(0, 0, w, h, 4, COL_BACK_BG);
+    dst.drawRoundRect(0, 0, w, h, 4, COL_VIOLET_GLOW);
+    dst.drawRoundRect(1, 1, w - 2, h - 2, 3, COL_VIOLET);
+    dst.drawRect(margin - 1, margin - 1, w - 2 * (margin - 1), h - 2 * (margin - 1), COL_SPADE_GLOW);
 
-    // Reticolo diagonale neon sul retro
-    for (int k = -40; k < 66; k += 8) {
-        int x0 = 5, y0 = 5 + k;
-        int x1 = 36, y1 = 5 + k + 31;
-        if (y1 >= 5 && y0 <= 60) {
-            int cx0 = x0, cy0 = y0, cx1 = x1, cy1 = y1;
-            if (cy0 < 5)  { cx0 += (5 - cy0); cy0 = 5; }
-            if (cy1 > 60) { cx1 -= (cy1 - 60); cy1 = 60; }
-            cardBack.drawLine(cx0, cy0, cx1, cy1, COL_LOCKED_GLOW);
+    int xMin = margin;
+    int xMax = w - 1 - margin;
+    int yMin = margin;
+    int yMax = h - 1 - margin;
+    int spanX = xMax - xMin;
+
+    for (int k = -spanX; k < h; k += step) {
+        int x0 = xMin, y0 = yMin + k;
+        int x1 = xMax, y1 = y0 + spanX;
+        if (y1 >= yMin && y0 <= yMax) {
+            if (y0 < yMin) { x0 += (yMin - y0); y0 = yMin; }
+            if (y1 > yMax) { x1 -= (y1 - yMax); y1 = yMax; }
+            dst.drawLine(x0, y0, x1, y1, COL_LOCKED_GLOW);
         }
     }
-    int cx = CARD_W / 2, cy = CARD_H / 2;
-    cardBack.fillTriangle(cx, cy - 11, cx + 8, cy, cx, cy + 11, COL_VIOLET_GLOW);
-    cardBack.fillTriangle(cx, cy - 11, cx - 8, cy, cx, cy + 11, COL_VIOLET_GLOW);
-    cardBack.drawLine(cx, cy - 11, cx + 8, cy, COL_SPADE);
-    cardBack.drawLine(cx + 8, cy, cx, cy + 11, COL_SPADE);
-    cardBack.drawLine(cx, cy + 11, cx - 8, cy, COL_SPADE);
-    cardBack.drawLine(cx - 8, cy, cx, cy - 11, COL_SPADE);
-    cardBack.fillCircle(cx, cy, 2, COL_DENARI);
+
+    int cx = w / 2, cy = h / 2;
+    dst.fillTriangle(cx, cy - diaY, cx + diaX, cy, cx, cy + diaY, COL_VIOLET_GLOW);
+    dst.fillTriangle(cx, cy - diaY, cx - diaX, cy, cx, cy + diaY, COL_VIOLET_GLOW);
+    dst.drawLine(cx, cy - diaY, cx + diaX, cy, COL_SPADE);
+    dst.drawLine(cx + diaX, cy, cx, cy + diaY, COL_SPADE);
+    dst.drawLine(cx, cy + diaY, cx - diaX, cy, COL_SPADE);
+    dst.drawLine(cx - diaX, cy, cx, cy - diaY, COL_SPADE);
+    dst.fillCircle(cx, cy, 2, COL_DENARI);
 }
 
 static void drawCardFrontSprite(const Card& c) {
@@ -855,12 +1030,10 @@ static void drawCardFrontSprite(const Card& c) {
     uint16_t glow = SUITS[c.suit].glow;
 
     cardFront.fillScreen(CHROMA_KEY);
-    cardFront.fillRoundRect(0, 0, CARD_W, CARD_H, 4, COL_CARD_BG);
-    // Doppio passaggio neon sul bordo
-    cardFront.drawRoundRect(0, 0, CARD_W, CARD_H, 4, glow);
-    cardFront.drawRoundRect(1, 1, CARD_W - 2, CARD_H - 2, 3, col);
+    cardFront.fillRoundRect(0, 0, CARD_W, CARD_H, 5, COL_CARD_BG);
+    cardFront.drawRoundRect(0, 0, CARD_W, CARD_H, 5, glow);
+    cardFront.drawRoundRect(1, 1, CARD_W - 2, CARD_H - 2, 4, col);
 
-    // Indici agli angoli
     const char* tl = "";
     const char* br = "";
     char numBuf[4];
@@ -875,54 +1048,51 @@ static void drawCardFrontSprite(const Card& c) {
     cardFront.setFont(&fonts::Font0);
     cardFront.setTextColor(col);
     cardFront.setTextDatum(TL_DATUM);
-    cardFront.drawString(tl, 4, 4);
+    cardFront.drawString(tl, 5, 5);
     cardFront.setTextDatum(BR_DATUM);
-    cardFront.drawString(br, CARD_W - 4, CARD_H - 4);
+    cardFront.drawString(br, CARD_W - 5, CARD_H - 5);
     cardFront.setTextDatum(TL_DATUM);
 
-    // Mini seme angolo alto-destra per lettura immediata quando sovrapposta
-    drawSuitSymbol(cardFront, CARD_W - 7, 7, c.suit, 2, false);
+    drawSuitSymbol(cardFront, CARD_W - 9, 8, c.suit, 3, false);
 
-    // Corpo centrale
     int cx = CARD_W / 2;
     if (c.rank == 1) {
-        // Asso: grande simbolo luminoso al centro
-        drawSuitSymbol(cardFront, cx, 33, c.suit, 11, true);
-        cardFront.drawPixel(10, 18, glow);
-        cardFront.drawPixel(CARD_W - 11, 18, glow);
-        cardFront.drawPixel(10, 48, glow);
-        cardFront.drawPixel(CARD_W - 11, 48, glow);
+        drawSuitSymbol(cardFront, cx, CARD_H / 2, c.suit, 14, true);
+        cardFront.drawPixel(11, 21, glow);
+        cardFront.drawPixel(CARD_W - 12, 21, glow);
+        cardFront.drawPixel(11, CARD_H - 22, glow);
+        cardFront.drawPixel(CARD_W - 12, CARD_H - 22, glow);
     } else if (c.rank == 2) {
-        drawSuitSymbol(cardFront, cx, 21, c.suit, 5, true);
-        drawSuitSymbol(cardFront, cx, 45, c.suit, 5, true);
+        drawSuitSymbol(cardFront, cx, 25, c.suit, 7, true);
+        drawSuitSymbol(cardFront, cx, 55, c.suit, 7, true);
     } else if (c.rank == 3) {
-        drawSuitSymbol(cardFront, cx, 18, c.suit, 4, true);
-        drawSuitSymbol(cardFront, cx, 33, c.suit, 4, true);
-        drawSuitSymbol(cardFront, cx, 48, c.suit, 4, true);
+        drawSuitSymbol(cardFront, cx, 21, c.suit, 6, true);
+        drawSuitSymbol(cardFront, cx, 40, c.suit, 6, true);
+        drawSuitSymbol(cardFront, cx, 59, c.suit, 6, true);
     } else if (c.rank == 4) {
-        drawSuitSymbol(cardFront, 13, 22, c.suit, 4, true);
-        drawSuitSymbol(cardFront, 29, 22, c.suit, 4, true);
-        drawSuitSymbol(cardFront, 13, 44, c.suit, 4, true);
-        drawSuitSymbol(cardFront, 29, 44, c.suit, 4, true);
+        drawSuitSymbol(cardFront, 16, 26, c.suit, 6, true);
+        drawSuitSymbol(cardFront, 36, 26, c.suit, 6, true);
+        drawSuitSymbol(cardFront, 16, 54, c.suit, 6, true);
+        drawSuitSymbol(cardFront, 36, 54, c.suit, 6, true);
     } else if (c.rank == 5) {
-        drawSuitSymbol(cardFront, 13, 20, c.suit, 4, true);
-        drawSuitSymbol(cardFront, 29, 20, c.suit, 4, true);
-        drawSuitSymbol(cardFront, cx, 33, c.suit, 4, true);
-        drawSuitSymbol(cardFront, 13, 46, c.suit, 4, true);
-        drawSuitSymbol(cardFront, 29, 46, c.suit, 4, true);
+        drawSuitSymbol(cardFront, 16, 23, c.suit, 5, true);
+        drawSuitSymbol(cardFront, 36, 23, c.suit, 5, true);
+        drawSuitSymbol(cardFront, cx, 40, c.suit, 5, true);
+        drawSuitSymbol(cardFront, 16, 57, c.suit, 5, true);
+        drawSuitSymbol(cardFront, 36, 57, c.suit, 5, true);
     } else if (c.rank == 6) {
         for (int row = 0; row < 3; row++) {
-            int ry = 19 + row * 14;
-            drawSuitSymbol(cardFront, 13, ry, c.suit, 4, true);
-            drawSuitSymbol(cardFront, 29, ry, c.suit, 4, true);
+            int ry = 22 + row * 18;
+            drawSuitSymbol(cardFront, 16, ry, c.suit, 5, true);
+            drawSuitSymbol(cardFront, 36, ry, c.suit, 5, true);
         }
     } else if (c.rank == 7) {
         for (int row = 0; row < 3; row++) {
-            int ry = 19 + row * 14;
-            drawSuitSymbol(cardFront, 13, ry, c.suit, 3, true);
-            drawSuitSymbol(cardFront, 29, ry, c.suit, 3, true);
+            int ry = 22 + row * 18;
+            drawSuitSymbol(cardFront, 16, ry, c.suit, 4, true);
+            drawSuitSymbol(cardFront, 36, ry, c.suit, 4, true);
         }
-        drawSuitSymbol(cardFront, cx, 26, c.suit, 3, true);
+        drawSuitSymbol(cardFront, cx, 31, c.suit, 4, true);
     } else {
         drawFigureEmblem(cardFront, c.suit, c.rank);
     }
@@ -930,20 +1100,24 @@ static void drawCardFrontSprite(const Card& c) {
 
 static void clearTableBuffer() {
     tableBuf.fillScreen(COL_TABLE_BG);
-    // Reticolo a puntini stile feltro cyber
     for (int y = 9; y < TABLE_H - 4; y += 12) {
         for (int x = 9; x < TABLE_W - 4; x += 12) {
             tableBuf.drawPixel(x, y, COL_TABLE_DOT);
         }
     }
-    // Bordo sottile + angoli neon
-    tableBuf.drawRect(0, 0, TABLE_W, TABLE_H, COL_GRID);
+}
+
+static void drawTableFrame(M5Canvas& dst, int x, int y, uint16_t borderCol, uint16_t cornerCol) {
+    dst.drawRect(x, y, TABLE_W, TABLE_H, borderCol);
     int b = 8;
-    uint16_t cc = COL_SPADE_GLOW;
-    tableBuf.drawFastHLine(0, 0, b, cc); tableBuf.drawFastVLine(0, 0, b, cc);
-    tableBuf.drawFastHLine(TABLE_W - b, 0, b, cc); tableBuf.drawFastVLine(TABLE_W - 1, 0, b, cc);
-    tableBuf.drawFastHLine(0, TABLE_H - 1, b, cc); tableBuf.drawFastVLine(0, TABLE_H - b, b, cc);
-    tableBuf.drawFastHLine(TABLE_W - b, TABLE_H - 1, b, cc); tableBuf.drawFastVLine(TABLE_W - 1, TABLE_H - b, b, cc);
+    dst.drawFastHLine(x, y, b, cornerCol);
+    dst.drawFastVLine(x, y, b, cornerCol);
+    dst.drawFastHLine(x + TABLE_W - b, y, b, cornerCol);
+    dst.drawFastVLine(x + TABLE_W - 1, y, b, cornerCol);
+    dst.drawFastHLine(x, y + TABLE_H - 1, b, cornerCol);
+    dst.drawFastVLine(x, y + TABLE_H - b, b, cornerCol);
+    dst.drawFastHLine(x + TABLE_W - b, y + TABLE_H - 1, b, cornerCol);
+    dst.drawFastVLine(x + TABLE_W - 1, y + TABLE_H - b, b, cornerCol);
 }
 
 static void drawRotatedShadowOnTable(int cx, int cy, float deg) {
@@ -970,9 +1144,6 @@ static void stampFlyingCardToTable() {
     flying = false;
 }
 
-// ============================================================
-// LOGICA DI GIOCO: UN, DUE, TRE
-// ============================================================
 static void initSparkles() {
     uint16_t cols[4] = { COL_DENARI, COL_SPADE, COL_COPPE, COL_BASTONI };
     for (int i = 0; i < 18; i++) {
@@ -985,18 +1156,52 @@ static void initSparkles() {
     }
 }
 
-static void startNewUnDueTre() {
+static void drawWinOverlay(uint16_t accentCol, uint16_t accentGlow, const char* line1, const char* line2) {
+    for (int i = 0; i < 18; i++) {
+        int px = (int)sparkles[i].x;
+        int py = (int)sparkles[i].y;
+        if (px >= 1 && px < SCR_W - 1 && py >= 1 && py < SCR_H - 1) {
+            frameBuf.fillRect(px, py, 2, 2, sparkles[i].col);
+        }
+    }
+    int pw = 172, ph = 60;
+    int px = (SCR_W - pw) / 2;
+    int py = (SCR_H - ph) / 2 - 4;
+    frameBuf.fillRoundRect(px, py, pw, ph, 6, COL_PANEL);
+    frameBuf.drawRoundRect(px, py, pw, ph, 6, accentGlow);
+    frameBuf.drawRoundRect(px + 1, py + 1, pw - 2, ph - 2, 5, accentCol);
+
+    frameBuf.setTextDatum(MC_DATUM);
+    frameBuf.setFont(&fonts::Font4);
+    frameBuf.setTextColor(accentCol);
+    frameBuf.drawString("VITTORIA!", 120, py + 20);
+
+    frameBuf.setFont(&fonts::Font0);
+    frameBuf.setTextColor(COL_BASTONI);
+    frameBuf.drawString(line1, 120, py + 39);
+    frameBuf.setTextColor(COL_TEXT_DIM);
+    frameBuf.drawString(line2, 120, py + 51);
+    frameBuf.setTextDatum(TL_DATUM);
+}
+
+static void buildShuffledDeck() {
     int idx = 0;
     for (uint8_t s = 0; s < 4; s++) {
         for (uint8_t r = 1; r <= 10; r++) {
             deck[idx++] = { s, r };
         }
     }
-    // Mescolamento Fisher-Yates con entropia hardware ESP32-S3
     for (int i = DECK_SIZE - 1; i > 0; i--) {
         int j = (int)(esp_random() % (uint32_t)(i + 1));
         std::swap(deck[i], deck[j]);
     }
+}
+
+// ============================================================
+// LOGICA DI GIOCO: UN, DUE, TRE
+// ============================================================
+static void startNewUnDueTre() {
+    buildShuffledDeck();
     deckPos     = 0;
     flying      = false;
     gameState   = GS_PLAYING;
@@ -1011,7 +1216,6 @@ static void startNewUnDueTre() {
 static void drawNextCardOrWin() {
     if (gameState != GS_PLAYING) return;
 
-    // Se la 40a carta è ancora in aria, falla atterrare così il giocatore la vede prima di confermare vittoria
     if (deckPos >= DECK_SIZE) {
         if (flying) {
             stampFlyingCardToTable();
@@ -1020,34 +1224,32 @@ static void drawNextCardOrWin() {
             return;
         }
         gameState = GS_WON;
-        stats.wins++;
-        stats.streak++;
-        if (stats.streak > stats.bestStreak) stats.bestStreak = stats.streak;
-        saveStats();
+        statsUDT.wins++;
+        statsUDT.streak++;
+        if (statsUDT.streak > statsUDT.bestStreak) statsUDT.bestStreak = statsUDT.streak;
+        saveStatsUDT();
         initSparkles();
         triggerWinFanfare();
         uiDirty = true;
         return;
     }
 
-    // In pressione veloce, timbra subito la carta precedente e lancia la prossima
     if (flying) stampFlyingCardToTable();
 
     flyCard = deck[deckPos++];
     drawCardFrontSprite(flyCard);
 
-    // Offset disordinato ma distanziato leggermente dalla carta appena posata
     int dx = 0, dy = 0;
-    for (int tries = 0; tries < 4; tries++) {
-        dx = (int)(esp_random() % 33) - 16; // -16..+16
-        dy = (int)(esp_random() % 17) - 8;  // -8..+8
-        if (abs(dx - lastLandDX) + abs(dy - lastLandDY) >= 10) break;
+    for (int tries = 0; tries < 5; tries++) {
+        dx = (int)(esp_random() % 65) - 32;
+        dy = (int)(esp_random() % 11) - 5;
+        if (abs(dx - lastLandDX) + abs(dy - lastLandDY) >= 14) break;
     }
-    lastLandDX = dx;
-    lastLandDY = dy;
+    lastLandDX  = dx;
+    lastLandDY  = dy;
     flyEndLX    = PILE_LCX + dx;
     flyEndLY    = PILE_LCY + dy;
-    flyEndAngle = ((float)(esp_random() % 33) - 16.0f); // -16°..+16°
+    flyEndAngle = ((float)(esp_random() % 25) - 12.0f);
     flyProgress = 0.0f;
     flying      = true;
 
@@ -1060,10 +1262,99 @@ static void declareLost() {
     if (flying) stampFlyingCardToTable();
     gameState = GS_LOST;
     lostGlitchT = 0.42f;
-    stats.losses++;
-    stats.streak = 0;
-    saveStats();
+    statsUDT.losses++;
+    statsUDT.streak = 0;
+    saveStatsUDT();
     playSfx(SFX_BUST_GLITCH);
+    uiDirty = true;
+}
+
+// ============================================================
+// LOGICA DI GIOCO: SCARTA I RE
+// ============================================================
+static inline int srTileX(int col) { return SR_GRID_X + col * SR_STR_X; }
+static inline int srTileY(int row) { return SR_GRID_Y + row * SR_STR_Y; }
+static inline int srKingBoxX(int idx) { return 203 + idx * 9; }
+
+static void startNewScarta() {
+    buildShuffledDeck();
+    int k = 0;
+    for (int r = 0; r < SR_ROWS; r++) {
+        for (int c = 0; c < SR_COLS; c++) {
+            srGrid[r][c] = deck[k++];
+            srRev[r][c]  = false;
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        srReserve[i]  = deck[k++];
+        srKingSuit[i] = 0;
+    }
+    srResIdx       = 0;
+    srKingsFound   = 0;
+    srRevealed     = 0;
+    srCurRow       = 0;
+    srCurCol       = 0;
+    srAnimT        = 0.0f;
+    srWrongFlashT  = 0.0f;
+    srLostGlitchT  = 0.0f;
+
+    // Pesca subito la prima carta dalla riserva dopo il riffle
+    srActiveCard   = srReserve[srResIdx++];
+    srHasActive    = true;
+    drawCardFrontSprite(srActiveCard);
+    srPhase        = SR_ANIM_FLIP_IN;
+    srInitFlipMute = true;
+
+    triggerShuffleAudio();
+    uiDirty = true;
+}
+
+static void scartaDrawFromReserve() {
+    if (srPhase != SR_IDLE_RESERVE || srResIdx >= 4) return;
+    srActiveCard   = srReserve[srResIdx++];
+    srHasActive    = true;
+    drawCardFrontSprite(srActiveCard);
+    srPhase        = SR_ANIM_FLIP_IN;
+    srAnimT        = 0.0f;
+    srInitFlipMute = false;
+    playSfx(SFX_CARD_SWISH);
+    uiDirty = true;
+}
+
+static void scartaTryDiscardKing() {
+    if (srPhase != SR_CARD_IN_HAND || !srHasActive || srActiveCard.rank != 10) return;
+    srPhase = SR_ANIM_KING_DROP;
+    srAnimT = 0.0f;
+    playSfx(SFX_KING_DROP);
+    uiDirty = true;
+}
+
+static void scartaTryAction() {
+    if (srPhase == SR_IDLE_RESERVE) {
+        scartaDrawFromReserve();
+        return;
+    }
+    if (srPhase != SR_CARD_IN_HAND || !srHasActive) return;
+
+    if (srActiveCard.rank == 10) {
+        scartaTryDiscardKing();
+        return;
+    }
+
+    int targetR = (int)srActiveCard.suit;
+    int targetC = (int)srActiveCard.rank - 1;
+    if (srCurRow == targetR && srCurCol == targetC && !srRev[targetR][targetC]) {
+        srPlaceRow = targetR;
+        srPlaceCol = targetC;
+        srNextCard = srGrid[targetR][targetC];
+        srGrid[targetR][targetC] = srActiveCard;
+        srPhase = SR_ANIM_PLACE;
+        srAnimT = 0.0f;
+        playSfx(SFX_CARD_SWISH);
+    } else {
+        srWrongFlashT = 0.24f;
+        playSfx(SFX_LOCKED);
+    }
     uiDirty = true;
 }
 
@@ -1073,7 +1364,7 @@ static void declareLost() {
 static void drawMenuIcon(M5Canvas& dst, int itemIdx, int cx, int cy, float scale, uint16_t col, uint16_t glow) {
     int s = (int)roundf(scale * 16.0f);
     if (itemIdx == 0) {
-        // UN, DUE, TRE: due carte siciliane sfalsate con pallini 1-2-3
+        // UN, DUE, TRE: due carte siciliane sfalsate
         int w = (int)roundf(scale * 20.0f), h = (int)roundf(scale * 28.0f);
         dst.fillRoundRect(cx - w / 2 - 5, cy - h / 2 - 2, w, h, 3, COL_CARD_BG);
         dst.drawRoundRect(cx - w / 2 - 5, cy - h / 2 - 2, w, h, 3, COL_SPADE_GLOW);
@@ -1084,18 +1375,41 @@ static void drawMenuIcon(M5Canvas& dst, int itemIdx, int cx, int cy, float scale
         dst.drawRoundRect(cx - w / 2 + 6, cy - h / 2 + 3, w - 2, h - 2, 2, col);
         drawSuitSymbol(dst, cx + 5, cy + 2, 0, std::max(4, (int)roundf(scale * 6.0f)), true);
     } else if (itemIdx == 1) {
-        // DIECI: due carte + segno "+"
+        // SCARTA I RE: corona neon sopra griglia miniatura
+        int hw = std::max(7, (int)roundf(scale * 11.0f));
+        int baseY = cy - (int)roundf(scale * 1.0f);
+        int topY  = cy - (int)roundf(scale * 11.0f);
+        dst.fillTriangle(cx - hw, baseY, cx - hw + 2, topY + 2, cx - hw / 3, baseY, glow);
+        dst.fillTriangle(cx - hw / 2, baseY, cx, topY, cx + hw / 2, baseY, glow);
+        dst.fillTriangle(cx + hw / 3, baseY, cx + hw - 2, topY + 2, cx + hw, baseY, glow);
+        dst.drawLine(cx - hw, baseY, cx - hw + 1, topY + 2, col);
+        dst.drawLine(cx - hw + 1, topY + 2, cx - hw / 3, baseY - 3, col);
+        dst.drawLine(cx - hw / 3, baseY - 3, cx, topY, col);
+        dst.drawLine(cx, topY, cx + hw / 3, baseY - 3, col);
+        dst.drawLine(cx + hw / 3, baseY - 3, cx + hw - 1, topY + 2, col);
+        dst.drawLine(cx + hw - 1, topY + 2, cx + hw, baseY, col);
+        dst.drawFastHLine(cx - hw, baseY, hw * 2 + 1, col);
+        int gy = cy + (int)roundf(scale * 4.0f);
+        int dw = std::max(3, (int)roundf(scale * 4.0f));
+        int gx0 = cx - (4 * dw + 3 * 2) / 2;
+        uint16_t rowCols[4] = { COL_DENARI, COL_COPPE, COL_BASTONI, COL_SPADE };
+        for (int c = 0; c < 4; c++) {
+            dst.fillRect(gx0 + c * (dw + 2), gy, dw, std::max(2, dw - 1), rowCols[c]);
+            dst.fillRect(gx0 + c * (dw + 2), gy + dw + 1, dw, std::max(2, dw - 1), glow);
+        }
+    } else if (itemIdx == 2) {
+        // DIECI: due carte + "+"
         int w = (int)roundf(scale * 14.0f), h = (int)roundf(scale * 20.0f);
         dst.drawRoundRect(cx - w - 3, cy - h / 2, w, h, 2, col);
         dst.drawRoundRect(cx + 3, cy - h / 2, w, h, 2, col);
         dst.drawFastHLine(cx - 2, cy, 5, col);
         dst.drawFastVLine(cx, cy - 2, 5, col);
-    } else if (itemIdx == 2) {
+    } else if (itemIdx == 3) {
         // ALTA / BASSA: frecce opposte neon
         int r = std::max(5, (int)roundf(scale * 8.0f));
         drawMiniArrow(dst, cx - r / 2 - 2, cy - 3, 2, r, col);
         drawMiniArrow(dst, cx + r / 2 + 2, cy + 3, 3, r, COL_COPPE_GLOW);
-    } else if (itemIdx == 3) {
+    } else {
         // L'OROLOGIO: quadrante neon
         int r = std::max(7, s - 3);
         dst.drawCircle(cx, cy, r, glow);
@@ -1103,15 +1417,6 @@ static void drawMenuIcon(M5Canvas& dst, int itemIdx, int cx, int cy, float scale
         dst.drawLine(cx, cy, cx, cy - r + 4, col);
         dst.drawLine(cx, cy, cx + r / 2, cy + 2, col);
         dst.fillCircle(cx, cy, 1, col);
-    } else {
-        // OPZIONI: slider neon a 3 canali
-        int hw = std::max(8, s - 2);
-        for (int row = -1; row <= 1; row++) {
-            int ly = cy + row * std::max(5, (int)roundf(scale * 7.0f));
-            dst.drawFastHLine(cx - hw, ly, hw * 2, glow);
-            int knobX = cx + (row == -1 ? hw / 2 : (row == 0 ? -hw / 3 : 2));
-            dst.fillRect(knobX - 2, ly - 2, 5, 5, col);
-        }
     }
 }
 
@@ -1138,7 +1443,7 @@ static void drawOsdPill() {
 static void renderMenu() {
     frameBuf.fillScreen(COL_BG);
 
-    // Orizzonte / griglia prospettica synthwave discreta in basso
+    // Griglia prospettica synthwave
     int horY = 98;
     frameBuf.drawFastHLine(0, horY, SCR_W, COL_GRID);
     frameBuf.drawFastHLine(0, horY + 12, SCR_W, COL_GRID);
@@ -1147,24 +1452,31 @@ static void renderMenu() {
         frameBuf.drawLine(120 + i * 16, horY, 120 + i * 44, SCR_H, COL_GRID);
     }
 
-    // Header minimal
+    // Header minimal con badge OPT
     frameBuf.setFont(&fonts::Font0);
     frameBuf.setTextColor(COL_SPADE);
     frameBuf.drawString("NEON", 8, 6);
     frameBuf.setTextColor(COL_DENARI);
     frameBuf.drawString("SOLITAIRE", 36, 6);
-    if (settings.volIdx == 0) drawMuteIcon(frameBuf, 180, 6, COL_TEXT_DIM);
+
+    frameBuf.fillRoundRect(146, 4, 26, 11, 2, COL_PANEL);
+    frameBuf.drawRoundRect(146, 4, 26, 11, 2, COL_BASTONI_GLW);
+    frameBuf.setTextDatum(MC_DATUM);
+    frameBuf.setTextColor(COL_BASTONI);
+    frameBuf.drawString("OPT", 159, 9);
+    frameBuf.setTextDatum(TL_DATUM);
+
+    if (settings.volIdx == 0) drawMuteIcon(frameBuf, 178, 6, COL_TEXT_DIM);
     drawBattery(frameBuf, 232, 6, batLevel, COL_TEXT_DIM);
     frameBuf.drawFastHLine(8, 17, 224, COL_GRID);
 
     bool showLockedShake = (menuLockedMs != 0 && (int32_t)(menuLockedMs - millis()) > 0);
     float pulse = 0.5f + 0.5f * sinf((millis() / 420.0f));
 
-    // Schede carosello (ordina disegnando prima i lati, poi il centro sopra)
     int order[5] = { -2, 2, -1, 1, 0 };
     for (int oi = 0; oi < 5; oi++) {
         int d = order[oi];
-        int slot = (menuIdx + d + NUM_MENU * 2) % NUM_MENU;
+        int slot = (menuIdx + d + NUM_MENU * 4) % NUM_MENU;
         const MenuEntry& e = MENU_ITEMS[slot];
 
         float pos  = (float)d + menuAnimOff;
@@ -1188,7 +1500,6 @@ static void renderMenu() {
 
         frameBuf.fillRoundRect(bx, by, bw, bh, 6, COL_PANEL);
         if (d == 0 && dist < 0.25f && e.playable) {
-            // Alone pulsante esterno per la voce centrale
             frameBuf.drawRoundRect(bx - 2, by - 2, bw + 4, bh + 4, 7, pulse > 0.5f ? glowCol : COL_GRID);
         }
         frameBuf.drawRoundRect(bx, by, bw, bh, 6, glowCol);
@@ -1205,11 +1516,9 @@ static void renderMenu() {
         }
     }
 
-    // Frecce laterali di navigazione
     drawMiniArrow(frameBuf, 10, 56, 0, 4, COL_SPADE);
     drawMiniArrow(frameBuf, 230, 56, 1, 4, COL_SPADE);
 
-    // Titolo e sottotitolo gioco selezionato
     const MenuEntry& cur = MENU_ITEMS[menuIdx];
     frameBuf.setFont(&fonts::Font2);
     frameBuf.setTextDatum(MC_DATUM);
@@ -1221,9 +1530,15 @@ static void renderMenu() {
         frameBuf.setTextColor(COL_DANGER);
         frameBuf.drawString("NON ANCORA DISPONIBILE", 120, 113);
     } else if (menuIdx == 0) {
-        char st[32];
+        char st[36];
         snprintf(st, sizeof(st), "V:%u  P:%u  MAX:%u",
-                 (unsigned)stats.wins, (unsigned)stats.losses, (unsigned)stats.bestStreak);
+                 (unsigned)statsUDT.wins, (unsigned)statsUDT.losses, (unsigned)statsUDT.bestStreak);
+        frameBuf.setTextColor(COL_TEXT_DIM);
+        frameBuf.drawString(st, 120, 113);
+    } else if (menuIdx == 1) {
+        char st[40];
+        snprintf(st, sizeof(st), "V:%u  P:%u  REC:%u/36",
+                 (unsigned)statsSR.wins, (unsigned)statsSR.losses, (unsigned)srBestCards);
         frameBuf.setTextColor(COL_TEXT_DIM);
         frameBuf.drawString(st, 120, 113);
     } else {
@@ -1231,7 +1546,6 @@ static void renderMenu() {
         frameBuf.drawString(cur.subtitle, 120, 113);
     }
 
-    // Indicatori pallino in basso
     int totalW = NUM_MENU * 8 + (NUM_MENU - 1) * 4;
     int dx = (SCR_W - totalW) / 2;
     for (int i = 0; i < NUM_MENU; i++) {
@@ -1249,16 +1563,17 @@ static void renderMenu() {
 }
 
 // ============================================================
-// RENDERING: OPZIONI
+// RENDERING: OPZIONI (richiamate dal tasto OPT)
 // ============================================================
 static void renderOptions() {
     frameBuf.fillScreen(COL_BG);
+    drawSlidersIcon(frameBuf, 14, 9, COL_BASTONI, COL_BASTONI_GLW);
     frameBuf.setFont(&fonts::Font0);
     frameBuf.setTextColor(COL_BASTONI);
-    frameBuf.drawString("OPZIONI", 8, 6);
+    frameBuf.drawString("OPZIONI", 26, 6);
     frameBuf.setTextDatum(TR_DATUM);
     frameBuf.setTextColor(COL_TEXT_DIM);
-    frameBuf.drawString("ESC:MENU", 232, 6);
+    frameBuf.drawString("OPT/ESC:CHIUDI", 232, 6);
     frameBuf.setTextDatum(TL_DATUM);
     frameBuf.drawFastHLine(8, 17, 224, COL_GRID);
 
@@ -1269,8 +1584,9 @@ static void renderOptions() {
     char brStr[12];
     snprintf(brStr, sizeof(brStr), "%d%%", brPct);
 
-    const char* labels[4] = { "VOLUME", "LUMINOSITA", "RESET RECORD", "TORNA AL MENU" };
-    const char* vals[4]   = { volStr, brStr, resetConfirm ? "SICURO?" : "2x OK", ">" };
+    const char* backLabel = (optReturnScreen == SCR_MENU) ? "TORNA AL MENU" : "TORNA AL GIOCO";
+    const char* labels[4] = { "VOLUME", "LUMINOSITA", "RESET RECORD", backLabel };
+    const char* vals[4]   = { volStr, brStr, resetConfirm ? "TUTTI? OK" : "2x OK", ">" };
 
     for (int i = 0; i < 4; i++) {
         int ry = 25 + i * 21;
@@ -1286,10 +1602,17 @@ static void renderOptions() {
     }
 
     frameBuf.drawFastHLine(10, 113, 220, COL_GRID);
+    bool showSR = (optReturnScreen == SCR_SCARTA) || (optReturnScreen == SCR_MENU && menuIdx == 1);
     char st[48];
-    snprintf(st, sizeof(st), "VINTE:%u  PERSE:%u  STRISCIA:%u  MAX:%u",
-             (unsigned)stats.wins, (unsigned)stats.losses,
-             (unsigned)stats.streak, (unsigned)stats.bestStreak);
+    if (showSR) {
+        snprintf(st, sizeof(st), "RE  V:%u  P:%u  MAX:%u  REC:%u/36",
+                 (unsigned)statsSR.wins, (unsigned)statsSR.losses,
+                 (unsigned)statsSR.bestStreak, (unsigned)srBestCards);
+    } else {
+        snprintf(st, sizeof(st), "123  V:%u  P:%u  STR:%u  MAX:%u",
+                 (unsigned)statsUDT.wins, (unsigned)statsUDT.losses,
+                 (unsigned)statsUDT.streak, (unsigned)statsUDT.bestStreak);
+    }
     frameBuf.setTextDatum(MC_DATUM);
     frameBuf.setTextColor(COL_TEXT_DIM);
     frameBuf.drawString(st, 120, 124);
@@ -1307,92 +1630,93 @@ static void renderUnDueTre() {
         ? (((int)(lostGlitchT * 60.0f) % 2 == 0) ? -3 : 3)
         : 0;
 
-    // Header minimal
     frameBuf.setFont(&fonts::Font0);
     frameBuf.setTextColor(COL_DENARI);
-    frameBuf.drawString("UN, DUE, TRE", 8, 5);
+    frameBuf.drawString("UN, DUE, TRE", 6, 4);
     char st[24];
-    snprintf(st, sizeof(st), "V:%u P:%u", (unsigned)stats.wins, (unsigned)stats.losses);
+    snprintf(st, sizeof(st), "V:%u P:%u", (unsigned)statsUDT.wins, (unsigned)statsUDT.losses);
     frameBuf.setTextColor(COL_TEXT_DIM);
-    frameBuf.drawString(st, 108, 5);
+    frameBuf.drawString(st, 96, 4);
     if (settings.volIdx == 0) drawMuteIcon(frameBuf, 180, 4, COL_TEXT_DIM);
-    drawBattery(frameBuf, 232, 5, batLevel, COL_TEXT_DIM);
-    frameBuf.drawFastHLine(6, 15, 228, COL_GRID);
+    drawBattery(frameBuf, 234, 4, batLevel, COL_TEXT_DIM);
+    frameBuf.drawFastHLine(4, 14, 232, COL_GRID);
 
-    // Tavolo con pila disordinata persistente
-    frameBuf.pushImage(TABLE_X + shakeX, TABLE_Y, TABLE_W, TABLE_H, (const uint16_t*)tableBuf.getBuffer());
+    tableBuf.pushSprite(&frameBuf, TABLE_X + shakeX, TABLE_Y);
     if (gameState == GS_LOST) {
-        frameBuf.drawRect(TABLE_X + shakeX, TABLE_Y, TABLE_W, TABLE_H, COL_DANGER);
-        frameBuf.drawRect(TABLE_X + shakeX + 1, TABLE_Y + 1, TABLE_W - 2, TABLE_H - 2, COL_DANGER_GLOW);
+        drawTableFrame(frameBuf, TABLE_X + shakeX, TABLE_Y, COL_DANGER, COL_DANGER);
+        drawTableFrame(frameBuf, TABLE_X + shakeX + 1, TABLE_Y + 1, COL_DANGER_GLOW, COL_DANGER_GLOW);
+    } else {
+        drawTableFrame(frameBuf, TABLE_X + shakeX, TABLE_Y, COL_GRID, COL_SPADE_GLOW);
     }
 
-    // Zona sinistra: mazzetto coperto + contatore, oppure card esito PERSO!
     if (gameState == GS_LOST) {
-        frameBuf.fillRoundRect(6, 20, 82, 98, 5, COL_PANEL);
-        frameBuf.drawRoundRect(6, 20, 82, 98, 5, COL_DANGER_GLOW);
-        frameBuf.drawRoundRect(7, 21, 80, 96, 4, COL_DANGER);
+        frameBuf.fillRoundRect(3, 16, 53, 106, 4, COL_PANEL);
+        frameBuf.drawRoundRect(3, 16, 53, 106, 4, COL_DANGER_GLOW);
+        frameBuf.drawRoundRect(4, 17, 51, 104, 3, COL_DANGER);
 
         frameBuf.setTextDatum(MC_DATUM);
-        frameBuf.setFont(&fonts::Font2);
+        frameBuf.setFont(&fonts::Font0);
         frameBuf.setTextColor(COL_DANGER);
-        frameBuf.drawString("PERSO!", 47, 42);
+        frameBuf.drawString("PERSO!", 29, 28);
+        frameBuf.drawFastHLine(9, 36, 41, COL_DANGER_GLOW);
+
+        frameBuf.setTextColor(COL_TEXT_DIM);
+        frameBuf.drawString("RIM.", 29, 46);
+
+        char rb[8];
+        snprintf(rb, sizeof(rb), "%02d", remaining);
+        frameBuf.setFont(&fonts::Font4);
+        frameBuf.setTextColor(COL_TEXT);
+        frameBuf.drawString(rb, 29, 66);
 
         frameBuf.setFont(&fonts::Font0);
-        char rb[20];
-        snprintf(rb, sizeof(rb), "RIMASTE: %d", remaining);
-        frameBuf.setTextColor(COL_TEXT);
-        frameBuf.drawString(rb, 47, 64);
-
         frameBuf.setTextColor(COL_SPADE);
-        frameBuf.drawString("OK: RIPROVA", 47, 86);
+        frameBuf.drawString("OK", 29, 89);
+        frameBuf.drawString("NUOVA", 29, 98);
         frameBuf.setTextColor(COL_TEXT_DIM);
-        frameBuf.drawString("ESC: MENU", 47, 100);
+        frameBuf.drawString("ESC", 29, 111);
         frameBuf.setTextDatum(TL_DATUM);
     } else {
-        // Mazzetto fisico decrescente
         if (remaining > 0) {
             int layers = std::min(5, (remaining + 7) / 8);
             int topX = DECK_CX - (layers - 1);
             int topY = DECK_CY - (layers - 1);
             for (int i = layers - 1; i >= 1; i--) {
-                int lx = topX + i * 2 - CARD_W / 2;
-                int ly = topY + i * 2 - CARD_H / 2;
-                frameBuf.fillRoundRect(lx, ly, CARD_W, CARD_H, 4, COL_BACK_BG);
-                frameBuf.drawRoundRect(lx, ly, CARD_W, CARD_H, 4, COL_VIOLET_GLOW);
+                int lx = topX + i * 2 - MINI_W / 2;
+                int ly = topY + i * 2 - MINI_H / 2;
+                frameBuf.fillRoundRect(lx, ly, MINI_W, MINI_H, 4, COL_BACK_BG);
+                frameBuf.drawRoundRect(lx, ly, MINI_W, MINI_H, 4, COL_VIOLET_GLOW);
             }
-            cardBack.pushSprite(&frameBuf, topX - CARD_W / 2, topY - CARD_H / 2, (uint16_t)CHROMA_KEY);
+            deckBack.pushSprite(&frameBuf, topX - MINI_W / 2, topY - MINI_H / 2, (uint16_t)CHROMA_KEY);
         } else {
-            // Slot vuoto a fine mazzo: invita a premere ancora per Vittoria!
-            int sx = DECK_CX - CARD_W / 2;
-            int sy = DECK_CY - CARD_H / 2;
+            int sx = DECK_CX - MINI_W / 2;
+            int sy = DECK_CY - MINI_H / 2;
             uint16_t endCol = ((millis() / 350) % 2 == 0) ? COL_BASTONI : COL_DENARI;
-            frameBuf.drawRoundRect(sx, sy, CARD_W, CARD_H, 4, endCol);
+            frameBuf.drawRoundRect(sx, sy, MINI_W, MINI_H, 4, endCol);
             frameBuf.setFont(&fonts::Font0);
             frameBuf.setTextDatum(MC_DATUM);
             frameBuf.setTextColor(endCol);
-            frameBuf.drawString("FINE!", DECK_CX, DECK_CY - 8);
+            frameBuf.drawString("FINE", DECK_CX, DECK_CY - 8);
             frameBuf.setTextColor(COL_TEXT);
-            frameBuf.drawString("OK=WIN", DECK_CX, DECK_CY + 7);
+            frameBuf.drawString("OK=", DECK_CX, DECK_CY + 3);
+            frameBuf.drawString("WIN", DECK_CX, DECK_CY + 13);
             frameBuf.setTextDatum(TL_DATUM);
         }
 
-        // Contatore carte rimanenti
         frameBuf.setFont(&fonts::Font0);
+        frameBuf.setTextDatum(MC_DATUM);
         frameBuf.setTextColor(COL_TEXT_DIM);
-        frameBuf.setTextDatum(TL_DATUM);
-        frameBuf.drawString("RIM.", 10, 104);
+        frameBuf.drawString("RIM.", DECK_CX, 85);
 
         char remBuf[8];
         snprintf(remBuf, sizeof(remBuf), "%02d", remaining);
         uint16_t numCol = (remaining == 0) ? COL_BASTONI : (remaining <= 10 ? COL_DENARI : COL_SPADE);
         frameBuf.setFont(&fonts::Font4);
-        frameBuf.setTextDatum(MC_DATUM);
         frameBuf.setTextColor(numCol);
-        frameBuf.drawString(remBuf, 54, 108);
+        frameBuf.drawString(remBuf, DECK_CX, 105);
         frameBuf.setTextDatum(TL_DATUM);
     }
 
-    // Carta in volo (flip orizzontale + arco parabolico + rotazione verso la pila)
     if (flying) {
         float t = flyProgress;
         float ease = 1.0f - powf(1.0f - t, 3.0f);
@@ -1402,9 +1726,10 @@ static void renderUnDueTre() {
         float endY   = (float)(TABLE_Y + flyEndLY);
 
         float cx = startX + (endX - startX) * ease;
-        float cy = startY + (endY - startY) * ease - 20.0f * sinf(PI_F * t);
+        float cy = startY + (endY - startY) * ease - 18.0f * sinf(PI_F * t);
         float ang = flyEndAngle * ease;
-        float lift = 1.0f + 0.14f * sinf(PI_F * t);
+        float baseScale = MINI_SCALE + (1.0f - MINI_SCALE) * ease;
+        float lift = baseScale + 0.14f * sinf(PI_F * t);
 
         if (t < 0.44f) {
             float zoomX = std::max(0.06f, (1.0f - t / 0.44f)) * lift;
@@ -1415,44 +1740,255 @@ static void renderUnDueTre() {
         }
     }
 
-    // Overlay vittoria con scintille neon
     if (gameState == GS_WON) {
-        for (int i = 0; i < 18; i++) {
-            int px = (int)sparkles[i].x;
-            int py = (int)sparkles[i].y;
-            if (px >= 1 && px < SCR_W - 1 && py >= 1 && py < SCR_H - 1) {
-                frameBuf.fillRect(px, py, 2, 2, sparkles[i].col);
-            }
-        }
-        int pw = 166, ph = 58;
-        int px = (SCR_W - pw) / 2;
-        int py = (SCR_H - ph) / 2 - 4;
-        frameBuf.fillRoundRect(px, py, pw, ph, 6, COL_PANEL);
-        frameBuf.drawRoundRect(px, py, pw, ph, 6, COL_DENARI_GLOW);
-        frameBuf.drawRoundRect(px + 1, py + 1, pw - 2, ph - 2, 5, COL_DENARI);
-
-        frameBuf.setTextDatum(MC_DATUM);
-        frameBuf.setFont(&fonts::Font4);
-        frameBuf.setTextColor(COL_DENARI);
-        frameBuf.drawString("VITTORIA!", 120, py + 20);
-
-        frameBuf.setFont(&fonts::Font0);
-        char sbuf[32];
+        char sbuf[36];
         snprintf(sbuf, sizeof(sbuf), "STRISCIA: %u  MAX: %u",
-                 (unsigned)stats.streak, (unsigned)stats.bestStreak);
-        frameBuf.setTextColor(COL_BASTONI);
-        frameBuf.drawString(sbuf, 120, py + 38);
-
-        frameBuf.setTextColor(COL_TEXT_DIM);
-        frameBuf.drawString("OK: NUOVA   ESC: MENU", 120, py + 50);
-        frameBuf.setTextDatum(TL_DATUM);
+                 (unsigned)statsUDT.streak, (unsigned)statsUDT.bestStreak);
+        drawWinOverlay(COL_DENARI, COL_DENARI_GLOW, sbuf, "OK: NUOVA   ESC: MENU");
     }
 
-    // Barra inferiore comandi
     frameBuf.setFont(&fonts::Font0);
     frameBuf.setTextDatum(MC_DATUM);
     frameBuf.setTextColor(COL_TEXT_DIM);
-    frameBuf.drawString("OK:GIRA  X:PERSO  R:MISCH  ESC:MENU", 120, 129);
+    frameBuf.drawString("OK/CTRL:GIRA X:PERSO R:MISCH OPT ESC", 120, 129);
+    frameBuf.setTextDatum(TL_DATUM);
+
+    drawOsdPill();
+}
+
+// ============================================================
+// RENDERING: SCARTA I RE (Griglia 4x9 + carta grande 52x80)
+// ============================================================
+static void renderScarta() {
+    frameBuf.fillScreen(COL_BG);
+
+    int shakeX = (srPhase == SR_LOST && srLostGlitchT > 0.0f)
+        ? (((int)(srLostGlitchT * 60.0f) % 2 == 0) ? -2 : 2)
+        : 0;
+    uint32_t now = millis();
+    bool blink = ((now / 320) % 2 == 0);
+
+    // Header
+    frameBuf.setFont(&fonts::Font0);
+    frameBuf.setTextColor(COL_COPPE);
+    frameBuf.drawString("SCARTA RE", 5, 4);
+
+    char prog[16];
+    snprintf(prog, sizeof(prog), "%02d/36", srRevealed);
+    frameBuf.setTextColor(srRevealed >= 36 ? COL_BASTONI : COL_SPADE);
+    frameBuf.drawString(prog, 74, 4);
+
+    char kbuf[16];
+    snprintf(kbuf, sizeof(kbuf), "RE:%d/4", srKingsFound);
+    frameBuf.setTextColor(srKingsFound >= 3 ? COL_DANGER : COL_DENARI);
+    frameBuf.drawString(kbuf, 118, 4);
+
+    if (settings.volIdx == 0) drawMuteIcon(frameBuf, 180, 4, COL_TEXT_DIM);
+    drawBattery(frameBuf, 234, 4, batLevel, COL_TEXT_DIM);
+    frameBuf.drawFastHLine(4, 14, 232, COL_GRID);
+
+    // Intestazioni colonne (1..7, D, C)
+    static const char* COL_HDRS[SR_COLS] = { "1", "2", "3", "4", "5", "6", "7", "D", "C" };
+    frameBuf.setFont(&fonts::Font0);
+    frameBuf.setTextDatum(MC_DATUM);
+    for (int c = 0; c < SR_COLS; c++) {
+        bool colActive = (srPhase != SR_WON && srPhase != SR_LOST && c == srCurCol);
+        int cx = srTileX(c) + shakeX + SR_TILE_W / 2;
+        frameBuf.setTextColor(colActive ? COL_TEXT : COL_TEXT_DIM);
+        frameBuf.drawString(COL_HDRS[c], cx, 20);
+    }
+    frameBuf.setTextDatum(TL_DATUM);
+
+    // Intestazioni righe (icona seme neon) + Griglia 4x9
+    for (int r = 0; r < SR_ROWS; r++) {
+        bool rowActive = (srPhase != SR_WON && srPhase != SR_LOST && r == srCurRow);
+        int rowCY = srTileY(r) + SR_TILE_H / 2;
+        if (rowActive) {
+            frameBuf.fillRoundRect(1, rowCY - 6, 13, 13, 2, SUITS[r].glow);
+        }
+        drawSuitSymbol(frameBuf, 7, rowCY, (uint8_t)r, 3, rowActive);
+
+        for (int c = 0; c < SR_COLS; c++) {
+            int bx = srTileX(c) + shakeX;
+            int by = srTileY(r);
+            bool isCursor = (srPhase != SR_WON && srPhase != SR_LOST && r == srCurRow && c == srCurCol);
+
+            if (srRev[r][c]) {
+                uint16_t scol = SUITS[r].col;
+                frameBuf.fillRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, COL_CARD_BG);
+                frameBuf.drawRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, scol);
+
+                char lbl[4];
+                rankShortLabel(srGrid[r][c].rank, lbl, sizeof(lbl));
+                frameBuf.setFont(&fonts::Font0);
+                frameBuf.setTextDatum(MC_DATUM);
+                frameBuf.setTextColor(scol);
+                frameBuf.drawString(lbl, bx + SR_TILE_W / 2, by + 6);
+                frameBuf.setTextDatum(TL_DATUM);
+                drawSuitSymbol(frameBuf, bx + SR_TILE_W / 2, by + 15, (uint8_t)r, 2, false);
+            } else if (srPhase == SR_LOST) {
+                const Card& tc = srGrid[r][c];
+                frameBuf.fillRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, COL_TRAP_BG);
+                frameBuf.drawRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, blink ? COL_DANGER : COL_DANGER_GLOW);
+
+                char lbl[4];
+                rankShortLabel(tc.rank, lbl, sizeof(lbl));
+                frameBuf.setFont(&fonts::Font0);
+                frameBuf.setTextDatum(MC_DATUM);
+                frameBuf.setTextColor(SUITS[tc.suit].col);
+                frameBuf.drawString(lbl, bx + SR_TILE_W / 2, by + 7);
+                frameBuf.setTextDatum(TL_DATUM);
+                drawSuitSymbol(frameBuf, bx + SR_TILE_W / 2, by + 15, tc.suit, 2, false);
+            } else {
+                frameBuf.fillRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, COL_BACK_BG);
+                frameBuf.drawRoundRect(bx, by, SR_TILE_W, SR_TILE_H, 2, COL_VIOLET_GLOW);
+                frameBuf.drawFastHLine(bx + 5, by + 10, 5, COL_GRID);
+                frameBuf.drawFastVLine(bx + 7, by + 8, 5, COL_GRID);
+                frameBuf.drawPixel(bx + 7, by + 10, COL_SPADE_GLOW);
+            }
+
+            if (isCursor) {
+                bool wrong = (srWrongFlashT > 0.0f);
+                uint16_t curCol = wrong ? COL_DANGER : (blink ? COL_TEXT : SUITS[r].col);
+                frameBuf.drawRoundRect(bx - 1, by - 1, SR_TILE_W + 2, SR_TILE_H + 2, 3, curCol);
+            }
+        }
+    }
+
+    frameBuf.drawFastVLine(171, 17, 104, COL_GRID);
+
+    if (srPhase == SR_LOST) {
+        frameBuf.fillRoundRect(175, 18, 61, 78, 5, COL_PANEL);
+        frameBuf.drawRoundRect(175, 18, 61, 78, 5, COL_DANGER_GLOW);
+        frameBuf.drawRoundRect(176, 19, 59, 76, 4, COL_DANGER);
+
+        frameBuf.setTextDatum(MC_DATUM);
+        frameBuf.setFont(&fonts::Font0);
+        frameBuf.setTextColor(COL_DANGER);
+        frameBuf.drawString("PERSO!", 205, 30);
+        frameBuf.drawFastHLine(183, 38, 45, COL_DANGER_GLOW);
+
+        char rb[16];
+        snprintf(rb, sizeof(rb), "%02d/36", srRevealed);
+        frameBuf.setFont(&fonts::Font2);
+        frameBuf.setTextColor(COL_TEXT);
+        frameBuf.drawString(rb, 205, 53);
+
+        frameBuf.setFont(&fonts::Font0);
+        frameBuf.setTextColor(COL_DANGER);
+        frameBuf.drawString("4 RE USCITI", 205, 69);
+        frameBuf.setTextColor(COL_SPADE);
+        frameBuf.drawString("OK:NUOVA", 205, 84);
+        frameBuf.setTextDatum(TL_DATUM);
+    } else if (srPhase == SR_IDLE_RESERVE) {
+        uint16_t pCol = blink ? COL_SPADE : COL_VIOLET;
+        frameBuf.drawRoundRect(SR_ACT_X - 1, SR_ACT_Y - 1, CARD_W + 2, CARD_H + 2, 6, pCol);
+        cardBack.pushSprite(&frameBuf, SR_ACT_X, SR_ACT_Y, (uint16_t)CHROMA_KEY);
+
+        frameBuf.fillRoundRect(182, 46, 46, 22, 3, COL_PANEL);
+        frameBuf.drawRoundRect(182, 46, 46, 22, 3, pCol);
+        frameBuf.setFont(&fonts::Font0);
+        frameBuf.setTextDatum(MC_DATUM);
+        frameBuf.setTextColor(COL_SPADE);
+        frameBuf.drawString("PESCA", SR_ACT_CX, 53);
+        frameBuf.setTextColor(COL_TEXT);
+        frameBuf.drawString("[OK]", SR_ACT_CX, 62);
+        frameBuf.setTextDatum(TL_DATUM);
+    } else if (srPhase == SR_CARD_IN_HAND && srHasActive) {
+        if (srActiveCard.rank == 10) {
+            uint16_t warnCol = blink ? COL_DANGER : COL_DENARI;
+            frameBuf.drawRoundRect(SR_ACT_X - 2, SR_ACT_Y - 2, CARD_W + 4, CARD_H + 4, 6, warnCol);
+            frameBuf.drawRoundRect(SR_ACT_X - 1, SR_ACT_Y - 1, CARD_W + 2, CARD_H + 2, 5, COL_DANGER_GLOW);
+        }
+        cardFront.pushSprite(&frameBuf, SR_ACT_X, SR_ACT_Y, (uint16_t)CHROMA_KEY);
+    } else if (srPhase == SR_ANIM_FLIP_IN) {
+        float t = srAnimT;
+        if (t < 0.44f) {
+            float zoomX = std::max(0.06f, 1.0f - t / 0.44f);
+            cardBack.pushRotateZoom(&frameBuf, (float)SR_ACT_CX, (float)SR_ACT_CY, 0.0f, zoomX, 1.0f, (uint16_t)CHROMA_KEY);
+        } else {
+            float zoomX = std::max(0.06f, (t - 0.44f) / 0.56f);
+            cardFront.pushRotateZoom(&frameBuf, (float)SR_ACT_CX, (float)SR_ACT_CY, 0.0f, zoomX, 1.0f, (uint16_t)CHROMA_KEY);
+        }
+    } else if (srPhase == SR_ANIM_PLACE) {
+        float t = srAnimT;
+        float ease = 1.0f - powf(1.0f - t, 3.0f);
+        float endX = (float)(srTileX(srPlaceCol) + SR_TILE_W / 2);
+        float endY = (float)(srTileY(srPlaceRow) + SR_TILE_H / 2);
+        float cx   = (float)SR_ACT_CX + (endX - (float)SR_ACT_CX) * ease;
+        float cy   = (float)SR_ACT_CY + (endY - (float)SR_ACT_CY) * ease - 16.0f * sinf(PI_F * t);
+        float endSX = (float)SR_TILE_W / (float)CARD_W;
+        float endSY = (float)SR_TILE_H / (float)CARD_H;
+        float zx = 1.0f + (endSX - 1.0f) * ease;
+        float zy = 1.0f + (endSY - 1.0f) * ease;
+        cardFront.pushRotateZoom(&frameBuf, cx, cy, -8.0f * sinf(PI_F * t), zx, zy, (uint16_t)CHROMA_KEY);
+    } else if (srPhase == SR_ANIM_KING_DROP) {
+        float t = srAnimT;
+        float ease = t * t;
+        int slot = std::min(3, srKingsFound);
+        float endX = (float)(srKingBoxX(slot) + 3);
+        float endY = 114.0f;
+        float cx   = (float)SR_ACT_CX + (endX - (float)SR_ACT_CX) * ease;
+        float cy   = (float)SR_ACT_CY + (endY - (float)SR_ACT_CY) * ease;
+        float zx   = std::max(0.12f, 1.0f - 0.86f * ease);
+        float zy   = std::max(0.12f, 1.0f - 0.88f * ease);
+        cardFront.pushRotateZoom(&frameBuf, cx, cy, 18.0f * ease, zx, zy, (uint16_t)CHROMA_KEY);
+    }
+
+    // Vassoio inferiore destro: RISERVA (sx) e 4 slot RE (dx)
+    int remRes = 4 - srResIdx;
+    frameBuf.setFont(&fonts::Font0);
+    frameBuf.setTextDatum(MC_DATUM);
+    frameBuf.setTextColor(COL_TEXT_DIM);
+    frameBuf.drawString("RIS", 186, 103);
+    frameBuf.drawString("RE",  219, 103);
+    frameBuf.setTextDatum(TL_DATUM);
+
+    for (int i = 0; i < 4; i++) {
+        int rx = 176 + i * 5;
+        if (i < remRes) {
+            frameBuf.fillRect(rx, 110, 4, 8, COL_VIOLET);
+            frameBuf.drawPixel(rx + 1, 112, COL_SPADE);
+        } else {
+            frameBuf.drawRect(rx, 110, 4, 8, COL_LOCKED_GLOW);
+        }
+    }
+
+    for (int i = 0; i < 4; i++) {
+        int kx = srKingBoxX(i);
+        if (i < srKingsFound) {
+            frameBuf.fillRect(kx, 110, 7, 9, COL_DANGER_GLOW);
+            frameBuf.drawRect(kx, 110, 7, 9, COL_DANGER);
+            frameBuf.fillRect(kx + 2, 113, 3, 3, SUITS[srKingSuit[i]].col);
+        } else {
+            frameBuf.drawRect(kx, 110, 7, 9, COL_LOCKED);
+            frameBuf.drawPixel(kx + 3, 114, COL_LOCKED_GLOW);
+        }
+    }
+
+    if (srPhase == SR_WON) {
+        char line1[36];
+        snprintf(line1, sizeof(line1), "36/36  RE:%d/4  MAX:%u",
+                 srKingsFound, (unsigned)statsSR.bestStreak);
+        drawWinOverlay(COL_COPPE, COL_COPPE_GLOW, line1, "OK: NUOVA   ESC: MENU");
+    }
+
+    // Barra inferiore contestuale
+    frameBuf.setFont(&fonts::Font0);
+    frameBuf.setTextDatum(MC_DATUM);
+    if (srPhase == SR_CARD_IN_HAND && srHasActive && srActiveCard.rank == 10) {
+        frameBuf.setTextColor(srKingsFound >= 3 ? COL_DANGER : COL_DENARI);
+        frameBuf.drawString(srKingsFound >= 3 ? "4^ RE! OK/CTRL:SCARTA  OPT  ESC" : "OK/CTRL/X:SCARTA RE  R:MISCH  OPT", 120, 129);
+    } else if (srPhase == SR_IDLE_RESERVE) {
+        frameBuf.setTextColor(COL_SPADE);
+        frameBuf.drawString("OK/CTRL:PESCA RISERVA  R:MISCH  OPT", 120, 129);
+    } else if (srPhase == SR_LOST) {
+        frameBuf.setTextColor(COL_TEXT_DIM);
+        frameBuf.drawString("OK/CTRL/R:NUOVA PARTITA  OPT  ESC", 120, 129);
+    } else {
+        frameBuf.setTextColor(COL_TEXT_DIM);
+        frameBuf.drawString("FRECCE OK/CTRL:METTI R:MISCH ESC", 120, 129);
+    }
     frameBuf.setTextDatum(TL_DATUM);
 
     drawOsdPill();
@@ -1463,6 +1999,7 @@ static void renderCurrent() {
     switch (screen) {
         case SCR_MENU:    renderMenu();     break;
         case SCR_UNDUE:   renderUnDueTre(); break;
+        case SCR_SCARTA:  renderScarta();   break;
         case SCR_OPTIONS: renderOptions();  break;
     }
     frameBuf.pushSprite(&M5Cardputer.Display, 0, 0);
@@ -1539,8 +2076,10 @@ static void updateInput() {
     bool rawSpace = ks.space || hasHid(curH, HID_SPACE);
     bool rawDel   = ks.del || hasHid(curH, HID_BACKSPACE);
     bool rawEsc   = hasHid(curH, HID_ESC) || hasChar(curC, 0x1B) || hasChar(curC, '`') || (ks.fn && hasHid(curH, HID_GRAVE));
+    bool rawOpt   = ks.opt;
+    bool rawCtrl  = ks.ctrl;
     bool anyKey   = !curC.empty() || !curH.empty() || rawEnter || rawSpace || rawDel ||
-                    ks.tab || ks.opt || ks.fn || ks.shift || ks.ctrl || ks.alt ||
+                    ks.tab || rawOpt || ks.fn || ks.shift || rawCtrl || ks.alt ||
                     M5Cardputer.BtnA.isPressed();
 
     if (screenAsleep) {
@@ -1549,7 +2088,7 @@ static void updateInput() {
             waitWakeRel = true;
             prevChars = curC; prevHids = curH;
             prevEnter = rawEnter; prevSpace = rawSpace;
-            prevDel = rawDel; prevEsc = rawEsc;
+            prevDel = rawDel; prevEsc = rawEsc; prevOpt = rawOpt; prevCtrl = rawCtrl;
             wakeScreen();
         }
         return;
@@ -1560,7 +2099,7 @@ static void updateInput() {
         if (!anyKey) waitWakeRel = false;
         prevChars = curC; prevHids = curH;
         prevEnter = rawEnter; prevSpace = rawSpace;
-        prevDel = rawDel; prevEsc = rawEsc;
+        prevDel = rawDel; prevEsc = rawEsc; prevOpt = rawOpt; prevCtrl = rawCtrl;
         return;
     }
 
@@ -1588,11 +2127,12 @@ static void updateInput() {
     bool pressRight = keyEdge('/', 0, HID_SLASH)     || (hasHid(curH, HID_RIGHT_ARROW) && !hasHid(prevHids, HID_RIGHT_ARROW));
     bool pressUp    = keyEdge(';', 0, HID_SEMICOLON) || (hasHid(curH, HID_UP_ARROW)    && !hasHid(prevHids, HID_UP_ARROW));
     bool pressDown  = keyEdge('.', 0, HID_DOT)       || (hasHid(curH, HID_DOWN_ARROW)  && !hasHid(prevHids, HID_DOWN_ARROW));
-    bool pressOk    = (rawEnter && !prevEnter) || (rawSpace && !prevSpace);
+    bool pressCtrl  = rawCtrl && !prevCtrl;
+    bool pressOk    = (rawEnter && !prevEnter) || (rawSpace && !prevSpace) || pressCtrl;
     bool pressDel   = rawDel && !prevDel;
     bool pressEsc   = rawEsc && !prevEsc;
+    bool pressOpt   = rawOpt && !prevOpt;
 
-    // Quick keys volume/luminosità attivi su tutte le schermate
     bool volUp   = keyEdge('0', ')', HID_0);
     bool volDown = keyEdge('9', '(', HID_9);
     bool muteTog = keyEdge('8', '*', HID_8);
@@ -1600,7 +2140,22 @@ static void updateInput() {
     bool briDown = keyEdge('-', '_', HID_MINUS);
     handleQuickKeys(volUp, volDown, muteTog, briUp, briDown);
 
-    if (screen == SCR_MENU) {
+    // Tasto OPT: apre/chiude Opzioni preservando la partita
+    if (pressOpt) {
+        if (screen == SCR_OPTIONS) {
+            resetConfirm = false;
+            screen = optReturnScreen;
+            playSfx(SFX_BACK);
+            uiDirty = true;
+        } else {
+            optReturnScreen = screen;
+            optIdx = 0;
+            resetConfirm = false;
+            screen = SCR_OPTIONS;
+            playSfx(SFX_MENU_TICK, 1.18f);
+            uiDirty = true;
+        }
+    } else if (screen == SCR_MENU) {
         if (pressLeft) {
             menuIdx = (menuIdx + NUM_MENU - 1) % NUM_MENU;
             menuAnimOff = std::max(-1.4f, menuAnimOff - 1.0f);
@@ -1617,12 +2172,9 @@ static void updateInput() {
             if (menuIdx == 0) {
                 screen = SCR_UNDUE;
                 startNewUnDueTre();
-            } else if (menuIdx == 4) {
-                optIdx = 0;
-                resetConfirm = false;
-                screen = SCR_OPTIONS;
-                playSfx(SFX_MENU_TICK, 1.18f);
-                uiDirty = true;
+            } else if (menuIdx == 1) {
+                screen = SCR_SCARTA;
+                startNewScarta();
             } else {
                 menuLockedMs = now + 1100;
                 playSfx(SFX_LOCKED);
@@ -1648,17 +2200,56 @@ static void updateInput() {
             } else if (pressX || pressDel || pressUp) {
                 declareLost();
             }
-        } else {
-            // GS_WON o GS_LOST: OK / Spazio / R ricomincia subito
+        } else if (pressOk) {
+            fanfareStep = 4;
+            startNewUnDueTre();
+        }
+    } else if (screen == SCR_SCARTA) {
+        bool pressX = charEdgeCI('x');
+        bool pressR = charEdgeCI('r');
+
+        if (pressEsc) {
+            fanfareStep = 4;
+            shuffleTicksLeft = 0;
+            screen = SCR_MENU;
+            playSfx(SFX_BACK);
+            uiDirty = true;
+        } else if (pressR) {
+            fanfareStep = 4;
+            startNewScarta();
+        } else if (srPhase == SR_WON || srPhase == SR_LOST) {
             if (pressOk) {
                 fanfareStep = 4;
-                startNewUnDueTre();
+                startNewScarta();
+            }
+        } else {
+            // Il cursore resta reattivo anche durante flip e lancio
+            if (pressLeft) {
+                srCurCol = (srCurCol + SR_COLS - 1) % SR_COLS;
+                playSfx(SFX_CURSOR_TICK, 0.94f);
+                uiDirty = true;
+            } else if (pressRight) {
+                srCurCol = (srCurCol + 1) % SR_COLS;
+                playSfx(SFX_CURSOR_TICK, 1.04f);
+                uiDirty = true;
+            } else if (pressUp) {
+                srCurRow = (srCurRow + SR_ROWS - 1) % SR_ROWS;
+                playSfx(SFX_CURSOR_TICK, 1.12f);
+                uiDirty = true;
+            } else if (pressDown) {
+                srCurRow = (srCurRow + 1) % SR_ROWS;
+                playSfx(SFX_CURSOR_TICK, 0.88f);
+                uiDirty = true;
+            } else if (pressOk) {
+                scartaTryAction();
+            } else if (pressX || pressDel) {
+                scartaTryDiscardKing();
             }
         }
     } else if (screen == SCR_OPTIONS) {
         if (pressEsc) {
             resetConfirm = false;
-            screen = SCR_MENU;
+            screen = optReturnScreen;
             playSfx(SFX_BACK);
             uiDirty = true;
         } else if (pressUp) {
@@ -1689,8 +2280,11 @@ static void updateInput() {
                 uiDirty = true;
             } else if (optIdx == 2 && pressOk) {
                 if (resetConfirm && (now - resetConfirmAt) <= CONFIRM_MS) {
-                    stats = { 0, 0, 0, 0 };
-                    saveStats();
+                    statsUDT = { 0, 0, 0, 0 };
+                    statsSR  = { 0, 0, 0, 0 };
+                    srBestCards = 0;
+                    saveStatsUDT();
+                    saveStatsSR();
                     resetConfirm = false;
                     playSfx(SFX_BUST_GLITCH);
                     uiDirty = true;
@@ -1702,7 +2296,7 @@ static void updateInput() {
                 }
             } else if (optIdx == 3 && pressOk) {
                 resetConfirm = false;
-                screen = SCR_MENU;
+                screen = optReturnScreen;
                 playSfx(SFX_BACK);
                 uiDirty = true;
             }
@@ -1715,6 +2309,8 @@ static void updateInput() {
     prevSpace = rawSpace;
     prevDel   = rawDel;
     prevEsc   = rawEsc;
+    prevOpt   = rawOpt;
+    prevCtrl  = rawCtrl;
 }
 
 // ============================================================
@@ -1735,18 +2331,21 @@ void setup() {
     tableBuf.setColorDepth(16);
     cardFront.setColorDepth(16);
     cardBack.setColorDepth(16);
+    deckBack.setColorDepth(16);
 
     bool ok1 = frameBuf.createSprite(SCR_W, SCR_H) != nullptr;
     bool ok2 = tableBuf.createSprite(TABLE_W, TABLE_H) != nullptr;
     bool ok3 = cardFront.createSprite(CARD_W, CARD_H) != nullptr;
     bool ok4 = cardBack.createSprite(CARD_W, CARD_H) != nullptr;
-    spritesOk = ok1 && ok2 && ok3 && ok4;
+    bool ok5 = deckBack.createSprite(MINI_W, MINI_H) != nullptr;
+    spritesOk = ok1 && ok2 && ok3 && ok4 && ok5;
 
     if (spritesOk) {
         frameBuf.setTextWrap(false);
         cardFront.setPivot(CARD_W * 0.5f, CARD_H * 0.5f);
         cardBack.setPivot(CARD_W * 0.5f, CARD_H * 0.5f);
-        drawCardBackSprite();
+        drawBackPattern(cardBack, CARD_W, CARD_H, 5, 9, 10, 14);
+        drawBackPattern(deckBack, MINI_W, MINI_H, 4, 7, 6, 9);
         clearTableBuffer();
     }
 
@@ -1809,7 +2408,6 @@ void loop() {
             if ((int32_t)(now - menuLockedMs) >= 0) menuLockedMs = 0;
             animating = true;
         }
-        // Leggero respiro neon dell'icona centrale
         if (now - lastPulseMs >= 160) {
             lastPulseMs = now;
             uiDirty = true;
@@ -1837,8 +2435,89 @@ void loop() {
             }
             animating = true;
         }
-        // Lampeggio discreto dello slot FINE a 0 carte rimaste
         if (gameState == GS_PLAYING && deckPos >= DECK_SIZE && (now - lastPulseMs >= 300)) {
+            lastPulseMs = now;
+            uiDirty = true;
+        }
+    } else if (screen == SCR_SCARTA) {
+        if (srPhase == SR_ANIM_FLIP_IN) {
+            srAnimT += dt / SR_FLIP_DURATION_S;
+            if (srAnimT >= 1.0f) {
+                srAnimT = 1.0f;
+                srPhase = SR_CARD_IN_HAND;
+                if (srActiveCard.rank == 10 && !srInitFlipMute) {
+                    playSfx(SFX_KING_WARN);
+                }
+                srInitFlipMute = false;
+            }
+            animating = true;
+        } else if (srPhase == SR_ANIM_PLACE) {
+            srAnimT += dt / SR_PLACE_DUR_S;
+            if (srAnimT >= 1.0f) {
+                srRev[srPlaceRow][srPlaceCol] = true;
+                srRevealed++;
+                playSfx(SFX_CARD_LAND);
+                if (srRevealed >= SR_ROWS * SR_COLS) {
+                    srHasActive = false;
+                    srPhase = SR_WON;
+                    srBestCards = 36;
+                    statsSR.wins++;
+                    statsSR.streak++;
+                    if (statsSR.streak > statsSR.bestStreak) statsSR.bestStreak = statsSR.streak;
+                    saveStatsSR();
+                    initSparkles();
+                    triggerWinFanfare();
+                } else {
+                    srActiveCard   = srNextCard;
+                    srHasActive    = true;
+                    drawCardFrontSprite(srActiveCard);
+                    srPhase        = SR_ANIM_FLIP_IN;
+                    srAnimT        = 0.0f;
+                    srInitFlipMute = false;
+                    playSfx(SFX_CARD_SWISH);
+                }
+            }
+            animating = true;
+        } else if (srPhase == SR_ANIM_KING_DROP) {
+            srAnimT += dt / SR_KING_DUR_S;
+            if (srAnimT >= 1.0f) {
+                if (srKingsFound < 4) {
+                    srKingSuit[srKingsFound] = srActiveCard.suit;
+                    srKingsFound++;
+                }
+                srHasActive = false;
+                if (srKingsFound >= 4) {
+                    srPhase = SR_LOST;
+                    srLostGlitchT = 0.45f;
+                    if (srRevealed > srBestCards) srBestCards = (uint8_t)srRevealed;
+                    statsSR.losses++;
+                    statsSR.streak = 0;
+                    saveStatsSR();
+                    playSfx(SFX_BUST_GLITCH);
+                } else {
+                    srPhase = SR_IDLE_RESERVE;
+                }
+            }
+            animating = true;
+        } else if (srPhase == SR_LOST && srLostGlitchT > 0.0f) {
+            srLostGlitchT = std::max(0.0f, srLostGlitchT - dt);
+            animating = true;
+        } else if (srPhase == SR_WON) {
+            for (int i = 0; i < 18; i++) {
+                sparkles[i].x += sparkles[i].vx * dt;
+                sparkles[i].y += sparkles[i].vy * dt;
+                if (sparkles[i].y < 0) sparkles[i].y = SCR_H - 2;
+                if (sparkles[i].x < 0) sparkles[i].x = SCR_W - 2;
+                if (sparkles[i].x >= SCR_W) sparkles[i].x = 1;
+            }
+            animating = true;
+        }
+
+        if (srWrongFlashT > 0.0f) {
+            srWrongFlashT = std::max(0.0f, srWrongFlashT - dt);
+            animating = true;
+        }
+        if (!animating && (now - lastPulseMs >= 280)) {
             lastPulseMs = now;
             uiDirty = true;
         }
